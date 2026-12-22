@@ -104,6 +104,7 @@ namespace
         bool directFrame = false;       // there is a picture to weave
         unsigned weaves = 0;
         bool vsyncOwed = false;
+        DWORD lastPresentTick = 0;      // the last time the built-in weave ran (a watchdog against stalls)
         DWORD delayedStart = 0;
         bool wasFront = true;           // the game was in front at the last weave         // tray "start in 5 s": when to take the front window         // took a refresh slot without presenting: present without waiting
         bool sbs = false;                // the target already shows side-by-side 3D
@@ -401,7 +402,11 @@ namespace
         g.sr.Hide();
         g.directShown = false;
         g.directFrame = false;
-        g.vsyncOwed = false;
+        // The swap chain's "ready for a frame" signal may have been used up
+        // by a wait that ended without a frame being shown (the game closed
+        // mid-wait). Waiting for it again would never end, so the next 3D
+        // session shows its first frame without waiting.
+        g.vsyncOwed = true;
         g.wasFront = true;
         g.gameDepth.Close();
         g.gameDepthNotified = false;
@@ -1550,6 +1555,7 @@ namespace
     void PresentDirect()
     {
         if (!g.active || !g.direct || !g.directFrame) return;
+        g.lastPresentTick = GetTickCount();
         // Only while the game is in front: the 3D window sits on top of
         // everything, so it steps aside (and the lens goes 2D) when you
         // switch to something else.
@@ -1911,7 +1917,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogInit(g.logPath);
     g_crashLog = CreateFileW(g.logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Log("StereoForge v35 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v36 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
@@ -2020,7 +2026,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             Tick();
             // Weave once per screen refresh: when the swap chain says it's ready.
             if (g.direct && g.directFrame && g.sr.FrameWaitable() &&
-                (refresh || g.vsyncOwed || WaitForSingleObject(g.sr.FrameWaitable(), 0) == WAIT_OBJECT_0))
+                (refresh || g.vsyncOwed || WaitForSingleObject(g.sr.FrameWaitable(), 0) == WAIT_OBJECT_0 ||
+                 GetTickCount() - g.lastPresentTick > 250))   // never stall: the signal can get lost
                 PresentDirect();
         }
         else AutoAttach();
