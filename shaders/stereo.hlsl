@@ -1,0 +1,208 @@
+// StereoForge shaders (Direct3D 11, shader model 5.0).
+// You can edit this file and choose "Reload settings" in the tray menu to try changes.
+
+cbuffer Params : register(b0)
+{
+    float2 lowTexel;     // 1 / depth-map size
+    float2 guideTexel;   // 1 / size of the picture the depth was made from
+    float  eyeSign;      // +1 left eye, -1 right eye
+    float  strength;     // max shift per eye, as a fraction of the picture width
+    float  convergence;  // depth (0 far .. 1 near) that sits at the screen
+    float  edgeSigma;    // colour difference still counted as "the same surface"
+    int    steps;        // parallax search steps
+    int    showDepth;    // 1: show the depth map instead of the picture
+    float  hasDepth;     // 0 until the first depth map arrives
+    float  gameScale;    // game depth: how fast nearness falls off with distance (smaller = more depth up close)
+    float  depthCurve;   // game depth: >1 pushes more of the scene back
+    float  gameSmooth;   // game depth: how much of the last frame's depth to keep (0 = none)
+    float  gunPop;       // game depth: extra pop-out for things right in front of the camera (the gun)
+    float  gunRange;     // game depth: how far that reaches (fraction of the far plane)
+};
+
+SamplerState linClamp   : register(s0);
+SamplerState pointClamp : register(s1);
+
+Texture2D        srcColor : register(t0);   // the game's frame
+Texture2D<float> depthTex : register(t1);   // low-res depth (upsample pass) or refined depth (stereo pass)
+Texture2D        guideTex : register(t2);   // the small picture the depth was made from
+
+struct VSOut
+{
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+// One triangle that covers the viewport.
+VSOut VSFull(uint id : SV_VertexID)
+{
+    VSOut o;
+    float2 uv = float2(float((id << 1) & 2), float(id & 2));
+    o.uv  = uv;
+    o.pos = float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return o;
+}
+
+// ---------------------------------------------------------------------------
+// Pass 1: shrink the frame for the depth model (16-tap box filter, no aliasing).
+float4 PSDownscale(VSOut i) : SV_Target
+{
+    float3 acc = 0.0;
+    [unroll] for (int y = 0; y < 4; y++)
+    {
+        [unroll] for (int x = 0; x < 4; x++)
+        {
+            float2 o = (float2(x, y) - 1.5) * 0.25 * guideTexel;
+            acc += srcColor.SampleLevel(linClamp, i.uv + o, 0).rgb;
+        }
+    }
+    return float4(acc / 16.0, 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// Pass 2: joint bilateral upsampling. Each output pixel takes the depth of the
+// nearby depth-map samples whose colour matches its own, so depth edges land on
+// the picture's real edges instead of bleeding into the background (the cause
+// of most halos in 2D-to-3D conversion).
+float PSUpsample(VSOut i) : SV_Target
+{
+    float3 c0   = srcColor.SampleLevel(linClamp, i.uv, 0).rgb;
+    float2 pos  = i.uv / lowTexel - 0.5;
+    float2 base = floor(pos);
+    float  inv2s2 = 1.0 / (2.0 * edgeSigma * edgeSigma);
+
+    float wsum = 0.0;
+    float dsum = 0.0;
+    [unroll] for (int y = -1; y <= 2; y++)
+    {
+        [unroll] for (int x = -1; x <= 2; x++)
+        {
+            float2 cell = base + float2(x, y);
+            float2 cuv  = (cell + 0.5) * lowTexel;
+            float  d    = depthTex.SampleLevel(pointClamp, cuv, 0);
+            float3 g    = guideTex.SampleLevel(linClamp, cuv, 0).rgb;
+            float2 dp   = cell - pos;
+            float  ws   = exp(-0.5 * dot(dp, dp));          // nearness (1 depth texel)
+            float3 dc   = g - c0;
+            float  wr   = exp(-dot(dc, dc) * inv2s2);        // colour likeness
+            float  w    = ws * (wr + 1e-3);
+            wsum += w;
+            dsum += w * d;
+        }
+    }
+    return dsum / max(wsum, 1e-6);
+}
+
+// ---------------------------------------------------------------------------
+// Pass 3: each eye's view by searching the depth along the line of sight, like
+// parallax occlusion mapping. For every output pixel it finds the nearest
+// surface whose shifted position lands there, so near objects correctly cover
+// what is behind them and the background shows at their edges, instead of the
+// simple pixel shift that stretches and tears outlines.
+float SurfaceShift(float2 uv)   // per-eye shift of the surface seen at uv
+{
+    float n = depthTex.SampleLevel(linClamp, uv, 0);
+    return strength * (n - convergence);
+}
+
+float4 PSStereo(VSOut i) : SV_Target
+{
+    float2 uv = i.uv;
+
+    if (showDepth != 0)
+    {
+        float n = depthTex.SampleLevel(linClamp, uv, 0) * hasDepth;
+        return float4(n, n, n, 1.0);
+    }
+    if (hasDepth < 0.5 || strength <= 0.0)
+        return float4(srcColor.SampleLevel(linClamp, uv, 0).rgb, 1.0);
+
+    float dMax  = strength * (1.0 + gunPop - convergence);   // nearest possible shift (the gun can come further out)
+    float dMin  = -strength * convergence;          // farthest possible shift
+    int   n     = max(steps, 4);
+    float dStep = (dMax - dMin) / n;
+
+    // March from the nearest possible surface to the farthest; the first
+    // crossing is the surface this eye sees.
+    float dA = dMax;
+    float fA = SurfaceShift(float2(uv.x - eyeSign * dA, uv.y)) - dA;
+    float dHit = dMax;
+
+    if (fA < 0.0)
+    {
+        float dB = dMin;
+        float fB = 0.0;
+        bool  found = false;
+        [loop] for (int k = 1; k <= n; k++)
+        {
+            float d = dMax - k * dStep;
+            float f = SurfaceShift(float2(uv.x - eyeSign * d, uv.y)) - d;
+            if (f >= 0.0)
+            {
+                dB = d;
+                fB = f;
+                found = true;
+                break;
+            }
+            dA = d;
+            fA = f;
+        }
+
+        if (found)
+        {
+            // Two refinement steps between the last miss and the hit: sub-pixel accurate edges.
+            [unroll] for (int r = 0; r < 2; r++)
+            {
+                float dm = lerp(dA, dB, fA / (fA - fB));
+                float fm = SurfaceShift(float2(uv.x - eyeSign * dm, uv.y)) - dm;
+                if (fm >= 0.0) { dB = dm; fB = fm; }
+                else           { dA = dm; fA = fm; }
+            }
+            dHit = lerp(dA, dB, fA / (fA - fB));
+        }
+        else
+        {
+            dHit = dMin;
+        }
+    }
+
+    float2 suv = float2(uv.x - eyeSign * dHit, uv.y);
+    return float4(srcColor.SampleLevel(linClamp, suv, 0).rgb, 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// Game depth (from the ReShade add-on): the game's own linear depth, 0 at the
+// camera and 1 at the far plane (or -1 for the HUD), turned into the same "nearness" as the AI
+// depth (1 near .. 0 far). Nearness follows 1 / distance, as stereo parallax
+// does. Of each 2 x 2 the nearest is kept, so outlines stay with the object.
+float PSGameDepth(VSOut i) : SV_Target
+{
+    float4 g = depthTex.GatherRed(pointClamp, i.uv);
+    float d = min(min(g.x, g.y), min(g.z, g.w));
+    // The add-on marks HUD pixels (menus, subtitles, crosshair) with -1: they
+    // sit exactly at the screen, with no shift, instead of taking on the depth
+    // of whatever is behind them.
+    if (d < -0.5) return convergence;
+    float c = max(gameScale, 1e-4);
+    float farN = c / (1.0 + c);
+    float n = pow(saturate((c / (d + c) - farN) / (1.0 - farN)), depthCurve);
+    // The gun (and anything else almost touching the camera) can be brought
+    // further out of the screen than the rest of the scene.
+    n += gunPop * (1.0 - smoothstep(0.0, max(gunRange, 1e-6), d));
+    // Against shimmer: games with TAA or an upscaler (DLSS, FSR, OptiScaler)
+    // jiggle the depth by a fraction of a pixel every frame, which flickers on
+    // edges. Part of the last frame's depth is kept; big real changes (a
+    // cut, something new in front) go straight through.
+    float prev = guideTex.SampleLevel(pointClamp, i.uv, 0).r;
+    float keep = gameSmooth * saturate(1.0 - abs(n - prev) * 2.0);
+    return lerp(n, prev, keep);
+}
+
+// ---------------------------------------------------------------------------
+// The game already makes real stereo 3D (wiz3D and the like), side by side in
+// one picture: each eye's half is passed straight on, no depth needed.
+// eyeSign +1 takes the left half, -1 the right.
+float4 PSCopySBS(VSOut i) : SV_Target
+{
+    float x = (i.uv.x + (eyeSign > 0.0 ? 0.0 : 1.0)) * 0.5;
+    return float4(srcColor.SampleLevel(linClamp, float2(x, i.uv.y), 0).rgb, 1.0);
+}

@@ -1,0 +1,66 @@
+// StereoForge - settings, logging and small helpers.
+#pragma once
+#include <string>
+
+struct Config
+{
+    // Which window to turn into 3D automatically (part of its title, any case).
+    std::wstring windowTitle = L"Phantom Blade";
+    bool  autoStart   = true;     // start 3D as soon as that window appears
+
+    // Depth model: "v3" (Depth Anything 3 Mono Large), "v3base", "v3small", "v2large", "v2base",
+    // "v2" (Depth Anything V2 Small), "yolo26n" / "yolo26s" (Ultralytics YOLO26 depth),
+    // or a path to another .onnx file (relative to StereoForge.exe's folder).
+    std::wstring depthModel = L"v3";
+    int   v3Size      = 364;      // V3 input size: 252, 364, 518, 728 or 1036 (bigger = finer, slower)
+    int   depthWidth  = 518;      // V2 / other models: input width (multiple of 14)
+    int   depthSquare = 0;        // other models: square input of this size (0 = keep the picture's shape)
+    std::wstring depthNorm   = L"imagenet";    // other models' input: imagenet, half (0.5/0.5) or unit (0..1)
+    std::wstring depthOutput = L"disparity";   // other models' output: disparity (bigger = nearer) or depth
+
+    int   squareSize  = 0;        // (worked out at start-up, not saved: square input in use, or 0)
+
+    // The 3D look.
+    float strength    = 0.008f;   // max shift per eye, fraction of picture width (0.008 = 0.8%)
+    float convergence = 0.40f;    // depth that sits at the screen: 0 = all pops out, 1 = all behind
+    float depthCurve  = 1.0f;     // >1 pushes more of the scene back, <1 brings it forward
+    float temporal    = 0.35f;    // 0..0.9 depth smoothing between frames (less flicker, more lag)
+    float edgeSigma   = 0.08f;    // how strongly depth edges snap to colour edges (smaller = sharper)
+    int   steps       = 32;       // parallax search steps (quality vs speed)
+    int   depthMaxRate = 0;       // most depth updates a second (0 = every frame); lower leaves more GPU for the game
+    float renderScale = 1.0f;     // per-eye resolution relative to the game (0.5 = half)
+    bool  swapEyes    = false;
+
+    // Where the 3D goes: "direct" (StereoForge weaves it for the Odyssey itself) or
+    // "stereoloom" (sent to Stereo Loom, which must be running).
+    std::wstring output = L"direct";
+
+    // Catch StereoForge's hotkeys with a keyboard hook, so they also work in
+    // games that block other programs' hotkeys. Turn off for games with strict
+    // anti-cheat (hotkeys then work only where the game allows them).
+    bool keyboardHook = true;
+    // Window titles (parts of them, ";" between) of games that already show
+    // real side-by-side 3D themselves (wiz3D, a game's own 3D mode...).
+    std::wstring sbsGames;
+    bool halfWidthEyes = false;   // runtime only: the lens shows each eye half the columns, so render half
+
+    // The game's own depth, shared by the StereoForge ReShade add-on, replaces
+    // the AI depth whenever it's available.
+    bool  gameDepth      = true;
+    float gameDepthScale = 0.05f;   // smaller = more depth difference up close, flatter far away
+    float gameDepthSmoothing = 0.6f;  // against shimmer from TAA / upscalers: 0 = off
+    float gunPop = 0.0f;              // game depth: extra pop-out for the gun, 0 .. 1
+    float gunRange = 0.002f;          // game depth: what counts as "the gun" (fraction of the far plane, about 2 m)
+
+    int   gpuIndex    = -1;       // -1: the graphics card with the most memory
+
+    bool Load(const std::wstring& path);
+    bool Save(const std::wstring& path) const;
+};
+
+std::wstring ExeDir();
+std::wstring Widen(const std::string& s);
+std::string  Narrow(const std::wstring& s);
+
+void LogInit(const std::wstring& path);
+void Log(const char* fmt, ...);

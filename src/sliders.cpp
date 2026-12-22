@@ -1,0 +1,184 @@
+#include "sliders.h"
+#include "config.h"
+
+#include <commctrl.h>
+#include <algorithm>
+#include <cmath>
+#include <cwchar>
+
+namespace
+{
+    // Each slider runs 0..1000 and maps to a setting.
+    enum { kDepth, kPop, kGun, kSpread, kShimmer, kSmooth, kCount };
+    const wchar_t* kNames[kCount] = { L"3D depth", L"Pop-out", L"Gun pop-out (game depth)", L"Game depth: near / far", L"Game depth: shimmer smoothing", L"AI depth smoothing" };
+    const int kResetId = 900;
+    const int kRange = 1000;
+
+    // 3D depth: 0 .. 5% shift per eye (default 0.8%).
+    float DepthFrom(int p) { return 0.05f * p / kRange; }
+    int DepthTo(float v) { return (int)std::lround(v / 0.05f * kRange); }
+    // Pop-out: 1 - convergence.
+    float PopFrom(int p) { return (float)p / kRange; }
+    int PopTo(float v) { return (int)std::lround(v * kRange); }
+    // Game depth spread: 0.005 .. 1 on a log scale; the slider's left = more depth up close.
+    float SpreadFrom(int p) { return 0.005f * std::pow(200.0f, (float)p / kRange); }
+    int SpreadTo(float v) { return (int)std::lround(std::log(std::max(v, 0.005f) / 0.005f) / std::log(200.0f) * kRange); }
+    // Gun pop-out: 0 .. 1.
+    float GunFrom(int p) { return (float)p / kRange; }
+    int GunTo(float v) { return (int)std::lround(v * kRange); }
+    // Game depth shimmer smoothing: 0 .. 0.9.
+    float ShimFrom(int p) { return 0.9f * p / kRange; }
+    int ShimTo(float v) { return (int)std::lround(v / 0.9f * kRange); }
+    // AI smoothing: temporal 0 .. 0.9.
+    float SmoothFrom(int p) { return 0.9f * p / kRange; }
+    int SmoothTo(float v) { return (int)std::lround(v / 0.9f * kRange); }
+}
+
+void SliderPanel::Show(HINSTANCE inst, Config* cfg, std::function<void(bool)> onChange)
+{
+    m_cfg = cfg;
+    m_onChange = std::move(onChange);
+    if (!m_hwnd) Create(inst);
+    if (!m_hwnd) return;
+    Refresh();
+    ShowWindow(m_hwnd, SW_SHOWNORMAL);
+    SetForegroundWindow(m_hwnd);
+}
+
+void SliderPanel::Create(HINSTANCE inst)
+{
+    INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_BAR_CLASSES };
+    InitCommonControlsEx(&icc);
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = Proc;
+    wc.hInstance = inst;
+    wc.lpszClassName = L"StereoForgeSliders";
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
+    wc.hIcon = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, 0, 0, LR_DEFAULTSIZE);
+    RegisterClassExW(&wc);
+
+    const UINT dpi = GetDpiForSystem();
+    auto S = [dpi](int v) { return MulDiv(v, (int)dpi, 96); };
+    const int width = S(460), row = S(54);
+    RECT r{ 0, 0, width, S(16) + row * kCount + S(44) };
+    AdjustWindowRectEx(&r, WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_TOOLWINDOW | WS_EX_TOPMOST);
+
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    const int w = r.right - r.left, h = r.bottom - r.top;
+    m_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, L"StereoForge 3D",
+                             WS_CAPTION | WS_SYSMENU, work.right - w - S(24), work.bottom - h - S(24), w, h,
+                             nullptr, nullptr, inst, this);
+    if (!m_hwnd) return;
+
+    NONCLIENTMETRICSW ncm{};
+    ncm.cbSize = sizeof(ncm);
+    if (SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi))
+        m_font = CreateFontIndirectW(&ncm.lfMessageFont);
+    if (!m_font) m_font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+
+    for (int i = 0; i < kCount; ++i)
+    {
+        const int y = S(10) + i * row;
+        HWND label = CreateWindowExW(0, L"STATIC", kNames[i], WS_CHILD | WS_VISIBLE, S(14), y, S(250), S(20), m_hwnd, nullptr, inst, nullptr);
+        m_value[i] = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_RIGHT, width - S(130), y, S(116), S(20), m_hwnd, nullptr, inst, nullptr);
+        m_track[i] = CreateWindowExW(0, TRACKBAR_CLASSW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | TBS_HORZ | TBS_NOTICKS,
+                                     S(8), y + S(20), width - S(16), S(28), m_hwnd, (HMENU)(INT_PTR)(100 + i), inst, nullptr);
+        SendMessageW(m_track[i], TBM_SETRANGE, FALSE, MAKELPARAM(0, kRange));
+        SendMessageW(m_track[i], TBM_SETPAGESIZE, 0, kRange / 20);
+        SendMessageW(label, WM_SETFONT, (WPARAM)m_font, FALSE);
+        SendMessageW(m_value[i], WM_SETFONT, (WPARAM)m_font, FALSE);
+    }
+    HWND reset = CreateWindowExW(0, L"BUTTON", L"Reset to defaults", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                 width - S(150), S(10) + row * kCount + S(4), S(136), S(28), m_hwnd, (HMENU)(INT_PTR)kResetId, inst, nullptr);
+    SendMessageW(reset, WM_SETFONT, (WPARAM)m_font, FALSE);
+    SetTimer(m_hwnd, 1, 300, nullptr);   // follows changes made with the hotkeys
+}
+
+void SliderPanel::Refresh()
+{
+    if (!m_hwnd || !m_cfg) return;
+    const int pos[kCount] = { DepthTo(m_cfg->strength), PopTo(1.0f - m_cfg->convergence), GunTo(m_cfg->gunPop),
+                              SpreadTo(m_cfg->gameDepthScale), ShimTo(m_cfg->gameDepthSmoothing), SmoothTo(m_cfg->temporal) };
+    for (int i = 0; i < kCount; ++i)
+        if (GetCapture() != m_track[i] && (int)SendMessageW(m_track[i], TBM_GETPOS, 0, 0) != pos[i])
+            SendMessageW(m_track[i], TBM_SETPOS, TRUE, std::clamp(pos[i], 0, kRange));
+    UpdateLabels();
+}
+
+void SliderPanel::UpdateLabels()
+{
+    wchar_t t[64];
+    swprintf(t, 64, L"%.2f%%", m_cfg->strength * 100.0f);
+    SetWindowTextW(m_value[kDepth], t);
+    swprintf(t, 64, L"%.0f%%", (1.0f - m_cfg->convergence) * 100.0f);
+    SetWindowTextW(m_value[kPop], t);
+    swprintf(t, 64, L"%.0f%%", m_cfg->gunPop * 100.0f);
+    SetWindowTextW(m_value[kGun], t);
+    swprintf(t, 64, L"%.3f", m_cfg->gameDepthScale);
+    SetWindowTextW(m_value[kSpread], t);
+    swprintf(t, 64, L"%.2f", m_cfg->gameDepthSmoothing);
+    SetWindowTextW(m_value[kShimmer], t);
+    swprintf(t, 64, L"%.2f", m_cfg->temporal);
+    SetWindowTextW(m_value[kSmooth], t);
+}
+
+void SliderPanel::ReadSlider(int i, bool save)
+{
+    const int p = (int)SendMessageW(m_track[i], TBM_GETPOS, 0, 0);
+    switch (i)
+    {
+    case kDepth:  m_cfg->strength = DepthFrom(p); break;
+    case kPop:    m_cfg->convergence = 1.0f - PopFrom(p); break;
+    case kSpread: m_cfg->gameDepthScale = SpreadFrom(p); break;
+    case kGun:    m_cfg->gunPop = GunFrom(p); break;
+    case kShimmer: m_cfg->gameDepthSmoothing = ShimFrom(p); break;
+    case kSmooth: m_cfg->temporal = SmoothFrom(p); break;
+    }
+    UpdateLabels();
+    if (m_onChange) m_onChange(save);
+}
+
+LRESULT CALLBACK SliderPanel::Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    SliderPanel* self = reinterpret_cast<SliderPanel*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    switch (msg)
+    {
+    case WM_NCCREATE:
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        break;
+    case WM_HSCROLL:
+        if (self && lp)
+            for (int i = 0; i < kCount; ++i)
+                if ((HWND)lp == self->m_track[i])
+                {
+                    const int code = LOWORD(wp);
+                    self->ReadSlider(i, code == TB_ENDTRACK || code == TB_THUMBPOSITION);
+                }
+        return 0;
+    case WM_COMMAND:
+        if (self && LOWORD(wp) == kResetId)
+        {
+            const Config d;
+            self->m_cfg->strength = d.strength;
+            self->m_cfg->convergence = d.convergence;
+            self->m_cfg->gameDepthScale = d.gameDepthScale;
+            self->m_cfg->temporal = d.temporal;
+            self->m_cfg->gameDepthSmoothing = d.gameDepthSmoothing;
+            self->m_cfg->gunPop = d.gunPop;
+            self->Refresh();
+            if (self->m_onChange) self->m_onChange(true);
+        }
+        return 0;
+    case WM_TIMER:
+        if (self && IsWindowVisible(h)) self->Refresh();
+        return 0;
+    case WM_CLOSE:
+        ShowWindow(h, SW_HIDE);   // kept for next time
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}

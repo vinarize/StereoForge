@@ -1,0 +1,245 @@
+#include "config.h"
+
+#include <windows.h>
+#include <algorithm>
+#include <cstdlib>
+#include <cstdarg>
+#include <cstdio>
+#include <cwctype>
+#include <mutex>
+
+namespace
+{
+    FILE*      g_log = nullptr;
+    std::mutex g_logMu;
+
+    std::wstring Trim(const std::wstring& s)
+    {
+        size_t a = 0, b = s.size();
+        while (a < b && iswspace(s[a])) ++a;
+        while (b > a && iswspace(s[b - 1])) --b;
+        return s.substr(a, b - a);
+    }
+
+    std::wstring Lower(std::wstring s)
+    {
+        std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return (wchar_t)towlower(c); });
+        return s;
+    }
+
+    float ToFloat(const std::wstring& v, float def) { try { return std::stof(v); } catch (...) { return def; } }
+    int   ToInt(const std::wstring& v, int def)     { try { return std::stoi(v); } catch (...) { return def; } }
+    bool  ToBool(const std::wstring& v)
+    {
+        const std::wstring l = Lower(v);
+        return l == L"1" || l == L"true" || l == L"yes" || l == L"on";
+    }
+}
+
+std::wstring Widen(const std::string& s)
+{
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
+    return w;
+}
+
+std::string Narrow(const std::wstring& w)
+{
+    if (w.empty()) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), &s[0], n, nullptr, nullptr);
+    return s;
+}
+
+std::wstring ExeDir()
+{
+    wchar_t buf[MAX_PATH * 4] = {};
+    GetModuleFileNameW(nullptr, buf, (DWORD)(sizeof(buf) / sizeof(buf[0])));
+    std::wstring p(buf);
+    const size_t slash = p.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? L"." : p.substr(0, slash);
+}
+
+void LogInit(const std::wstring& path)
+{
+    std::lock_guard<std::mutex> lk(g_logMu);
+    if (g_log) fclose(g_log);
+    g_log = _wfopen(path.c_str(), L"w");
+}
+
+void Log(const char* fmt, ...)
+{
+    char msg[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    char line[2200];
+    snprintf(line, sizeof(line), "%02d:%02d:%02d.%03d  %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, msg);
+
+    OutputDebugStringA(line);
+    std::lock_guard<std::mutex> lk(g_logMu);
+    if (g_log) { fputs(line, g_log); fflush(g_log); }
+}
+
+bool Config::Load(const std::wstring& path)
+{
+    FILE* f = _wfopen(path.c_str(), L"rb");
+    if (!f) return false;
+    std::string text;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+    fclose(f);
+    if (text.size() >= 3 && (unsigned char)text[0] == 0xEF) text.erase(0, 3);   // UTF-8 BOM
+
+    const std::wstring all = Widen(text);
+    size_t pos = 0;
+    while (pos <= all.size())
+    {
+        size_t end = all.find(L'\n', pos);
+        if (end == std::wstring::npos) end = all.size();
+        std::wstring line = Trim(all.substr(pos, end - pos));
+        pos = end + 1;
+        if (line.empty() || line[0] == L'#' || line[0] == L';' || line[0] == L'[') continue;
+        const size_t eq = line.find(L'=');
+        if (eq == std::wstring::npos) continue;
+        const std::wstring key = Lower(Trim(line.substr(0, eq)));
+        const std::wstring val = Trim(line.substr(eq + 1));
+
+        if      (key == L"window_title") windowTitle = val;
+        else if (key == L"auto_start")   autoStart   = ToBool(val);
+        else if (key == L"depth_model")  depthModel  = val;
+        else if (key == L"model")        // older settings files
+        {
+            const std::wstring l = Lower(val);
+            if (l.find(L"depth_anything_v2_small") == std::wstring::npos) depthModel = val;   // their own model
+        }
+        else if (key == L"v3_size")      v3Size      = ToInt(val, v3Size);
+        else if (key == L"depth_square") depthSquare = ToInt(val, depthSquare);
+        else if (key == L"depth_norm")   depthNorm   = Lower(val);
+        else if (key == L"depth_output") depthOutput = Lower(val);
+        else if (key == L"depth_width")  depthWidth  = ToInt(val, depthWidth);
+        else if (key == L"strength")     strength    = ToFloat(val, strength);
+        else if (key == L"convergence")  convergence = ToFloat(val, convergence);
+        else if (key == L"depth_curve")  depthCurve  = ToFloat(val, depthCurve);
+        else if (key == L"temporal")     temporal    = ToFloat(val, temporal);
+        else if (key == L"edge_sigma")   edgeSigma   = ToFloat(val, edgeSigma);
+        else if (key == L"steps")        steps       = ToInt(val, steps);
+        else if (key == L"depth_max_rate") depthMaxRate = ToInt(val, depthMaxRate);
+        else if (key == L"render_scale") renderScale = ToFloat(val, renderScale);
+        else if (key == L"swap_eyes")    swapEyes    = ToBool(val);
+        else if (key == L"sbs_games")    sbsGames    = val;
+        else if (key == L"game_depth")   gameDepth   = ToBool(val);
+        else if (key == L"keyboard_hook") keyboardHook = ToBool(val);
+        else if (key == L"game_depth_scale") gameDepthScale = ToFloat(val, gameDepthScale);
+        else if (key == L"game_depth_smoothing") gameDepthSmoothing = ToFloat(val, gameDepthSmoothing);
+        else if (key == L"gun_pop") gunPop = ToFloat(val, gunPop);
+        else if (key == L"gun_range") gunRange = ToFloat(val, gunRange);
+        else if (key == L"output")       output      = (Lower(val) == L"stereoloom" || Lower(val) == L"stereo_loom") ? L"stereoloom" : L"direct";
+        else if (key == L"gpu_index")    gpuIndex    = ToInt(val, gpuIndex);
+    }
+
+    depthWidth  = std::clamp(depthWidth, 140, 1022);
+    {
+        const int sizes[] = { 252, 364, 518, 728, 1036 };   // the sizes the V3 model accepts
+        int best = 364;
+        for (int s : sizes) if (std::abs(s - v3Size) < std::abs(best - v3Size)) best = s;
+        v3Size = best;
+    }
+    depthSquare = std::clamp(depthSquare, 0, 1036);
+    strength    = std::clamp(strength, 0.0f, 0.05f);
+    convergence = std::clamp(convergence, 0.0f, 1.0f);
+    depthCurve  = std::clamp(depthCurve, 0.2f, 5.0f);
+    temporal    = std::clamp(temporal, 0.0f, 0.9f);
+    edgeSigma   = std::clamp(edgeSigma, 0.01f, 1.0f);
+    steps       = std::clamp(steps, 4, 128);
+    depthMaxRate = std::clamp(depthMaxRate, 0, 240);
+    renderScale = std::clamp(renderScale, 0.25f, 1.0f);
+    gameDepthScale = std::clamp(gameDepthScale, 0.001f, 10.0f);
+    gameDepthSmoothing = std::clamp(gameDepthSmoothing, 0.0f, 0.9f);
+    gunPop = std::clamp(gunPop, 0.0f, 1.0f);
+    gunRange = std::clamp(gunRange, 0.00001f, 0.05f);
+    return true;
+}
+
+bool Config::Save(const std::wstring& path) const
+{
+    FILE* f = _wfopen(path.c_str(), L"wb");
+    if (!f) return false;
+    auto b = [](bool v) { return v ? "true" : "false"; };
+    fprintf(f,
+        "# StereoForge settings. Save this file, then choose \"Reload settings\" in the tray menu.\n"
+        "\n"
+        "# Part of the game window's title, or several with ; between them. StereoForge starts 3D when it sees one (if auto_start = true).\n"
+        "window_title = %s\n"
+        "auto_start = %s\n"
+        "\n"
+        "# Depth model: v3 (Depth Anything 3 Mono Large, best), v3base, v3small (Depth Anything 3),\n"
+        "# v2large, v2base, v2 (Depth Anything V2 Large / Base / Small), yolo26s, yolo26n (YOLO26 depth, fastest),\n"
+        "# or the path of another .onnx depth model.\n"
+        "depth_model = %s\n"
+        "# V3 Large input size: 252, 364, 518, 728 or 1036. Bigger = finer depth but slower.\n"
+        "v3_size = %d\n"
+        "# V2 and other models: input width (a multiple of 14; 518 is V2's own size).\n"
+        "depth_width = %d\n"
+        "# Other models: square input size (0 = keep the picture's shape), input normalisation\n"
+        "# (imagenet, half or unit) and output (disparity = bigger is nearer, or depth = distance).\n"
+        "depth_square = %d\n"
+        "depth_norm = %s\n"
+        "depth_output = %s\n"
+        "\n"
+        "# Max shift per eye as a fraction of the picture width (Ctrl+Alt+Up / Down).\n"
+        "strength = %.4f\n"
+        "# Depth that sits at the screen, 0 to 1: lower pops more out (Ctrl+Alt+Right / Left).\n"
+        "convergence = %.3f\n"
+        "# Above 1 pushes more of the scene back, below 1 brings it forward.\n"
+        "depth_curve = %.3f\n"
+        "# Depth smoothing between frames, 0 to 0.9: higher = steadier but slower to follow motion.\n"
+        "temporal = %.3f\n"
+        "# How tightly depth edges follow colour edges (smaller = sharper, may get noisy).\n"
+        "edge_sigma = %.3f\n"
+        "# Parallax search steps: more = cleaner edges, slower.\n"
+        "steps = %d\n"
+        "# Most depth updates a second (0 = every frame). Lower leaves more of the GPU to the game,\n"
+        "# which helps with the heavy models (Depth Anything 3 Large and Base).\n"
+        "depth_max_rate = %d\n"
+        "# Each eye's resolution relative to the game (1.0 full, 0.5 half for speed).\n"
+        "render_scale = %.3f\n"
+        "swap_eyes = %s\n"
+        "\n"
+        "# Where the 3D goes: direct (StereoForge drives the Odyssey 3D itself, nothing else needed)\n"
+        "# or stereoloom (sent to Stereo Loom, which must be running).\n"
+        "output = %s\n"
+        "\n"
+        "# Catch StereoForge's hotkeys even in games that block them (a keyboard hook).\n"
+        "# Set false for games with strict anti-cheat (Battlefield 6...); the tray menu still works.\n"
+        "keyboard_hook = %s\n"
+        "\n"
+        "# Use the game's own depth when the StereoForge ReShade add-on shares it (exact, no AI).\n"
+        "game_depth = %s\n"
+        "# Games that already make side-by-side 3D themselves (wiz3D...): parts of their window titles, ; between.\n"
+        "# StereoForge passes their 3D straight through: real stereo, no AI.\n"
+        "sbs_games = %s\n"
+        "# Game depth: smaller = more depth between things up close, flatter in the distance (Ctrl+Alt+PgUp / PgDn).\n"
+        "game_depth_scale = %.4f\n"
+        "# Game depth: steadies the shimmer from TAA and upscalers, 0 (off) to 0.9.\n"
+        "game_depth_smoothing = %.2f\n"
+        "# Game depth: extra pop-out for the gun in your hands, 0 (none) to 1 (as much again as the 3D depth).\n"
+        "gun_pop = %.2f\n"
+        "# Game depth: how far from the camera counts as the gun (fraction of the far plane; 0.002 is about 2 m).\n"
+        "gun_range = %.5f\n"
+        "\n"
+        "# Graphics card number, or -1 for the one with the most memory.\n"
+        "gpu_index = %d\n",
+        Narrow(windowTitle).c_str(), b(autoStart), Narrow(depthModel).c_str(), v3Size, depthWidth, depthSquare, Narrow(depthNorm).c_str(), Narrow(depthOutput).c_str(),
+        strength, convergence, depthCurve, temporal, edgeSigma, steps, depthMaxRate, renderScale, b(swapEyes), Narrow(output).c_str(), b(keyboardHook), b(gameDepth), Narrow(sbsGames).c_str(), gameDepthScale, gameDepthSmoothing, gunPop, gunRange, gpuIndex);
+    fclose(f);
+    return true;
+}

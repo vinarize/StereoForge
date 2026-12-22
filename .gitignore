@@ -1,0 +1,13 @@
+# Built files, downloads and your own settings
+*.exe
+*.dll
+*.addon64
+*.onnx
+*.o
+*.res.o
+models/
+export_work/
+__pycache__/
+StereoForge.ini
+StereoForge.log
+build/

@@ -1,0 +1,542 @@
+#include "renderer.h"
+#include "config.h"
+#include "depth.h"
+
+#include <d3d11_4.h>   // ID3D11Multithread
+#include <d3dcompiler.h>
+#include <dxgi1_2.h>
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace
+{
+    // Must match cbuffer Params in shaders/stereo.hlsl.
+    struct Params
+    {
+        float lowTexel[2];
+        float guideTexel[2];
+        float eyeSign;
+        float strength;
+        float convergence;
+        float edgeSigma;
+        int   steps;
+        int   showDepth;
+        float hasDepth;
+        float gameScale;
+        float depthCurve;
+        float gameSmooth;
+        float gunPop;
+        float gunRange;
+    };
+    static_assert(sizeof(Params) == 64, "Params must match the shader's cbuffer");
+
+    int Round14(float v) { return std::max(14, (int)std::lround(v / 14.0f) * 14); }
+
+    void ModelSize(UINT w, UINT h, int depthWidth, int& mw, int& mh)
+    {
+        if (w >= h) { mw = Round14((float)depthWidth); mh = Round14((float)depthWidth * h / (float)w); }
+        else        { mh = Round14((float)depthWidth); mw = Round14((float)depthWidth * w / (float)h); }
+    }
+
+    HRESULT MakeTexture(ID3D11Device* dev, UINT w, UINT h, DXGI_FORMAT fmt, UINT bind, D3D11_USAGE usage,
+                        UINT cpu, UINT misc, ID3D11Texture2D** out)
+    {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = w;
+        d.Height = h;
+        d.MipLevels = 1;
+        d.ArraySize = 1;
+        d.Format = fmt;
+        d.SampleDesc.Count = 1;
+        d.Usage = usage;
+        d.BindFlags = bind;
+        d.CPUAccessFlags = cpu;
+        d.MiscFlags = misc;
+        return dev->CreateTexture2D(&d, nullptr, out);
+    }
+
+    HRESULT MakeSrv(ID3D11Device* dev, ID3D11Resource* res, DXGI_FORMAT fmt, ID3D11ShaderResourceView** out)
+    {
+        D3D11_SHADER_RESOURCE_VIEW_DESC d{};
+        d.Format = fmt;
+        d.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        d.Texture2D.MipLevels = 1;
+        return dev->CreateShaderResourceView(res, &d, out);
+    }
+}
+
+bool Renderer::Init(int gpuIndex)
+{
+    ComPtr<IDXGIFactory1> factory;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(factory.GetAddressOf()))))
+    {
+        Log("Renderer: CreateDXGIFactory1 failed");
+        return false;
+    }
+
+    ComPtr<IDXGIAdapter1> chosen;
+    SIZE_T bestMem = 0;
+    for (UINT i = 0;; ++i)
+    {
+        ComPtr<IDXGIAdapter1> a;
+        if (factory->EnumAdapters1(i, a.GetAddressOf()) == DXGI_ERROR_NOT_FOUND) break;
+        DXGI_ADAPTER_DESC1 d{};
+        a->GetDesc1(&d);
+        Log("GPU %u: %s (%llu MB)", i, Narrow(d.Description).c_str(),
+            (unsigned long long)(d.DedicatedVideoMemory >> 20));
+        if (d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+        const bool pick = gpuIndex >= 0 ? (int)i == gpuIndex : d.DedicatedVideoMemory > bestMem;
+        if (pick)
+        {
+            chosen = a;
+            bestMem = d.DedicatedVideoMemory;
+            m_adapterIndex = (int)i;
+            m_adapterName = d.Description;
+        }
+    }
+    if (!chosen)
+    {
+        Log("Renderer: no usable graphics card found");
+        return false;
+    }
+
+    const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+    HRESULT hr = D3D11CreateDevice(chosen.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                   levels, 2, D3D11_SDK_VERSION, m_dev.GetAddressOf(), nullptr, m_ctx.GetAddressOf());
+    if (FAILED(hr))
+    {
+        Log("Renderer: D3D11CreateDevice failed 0x%08X", (unsigned)hr);
+        return false;
+    }
+
+    // The capture system hands frames over from its own threads.
+    ComPtr<ID3D11Multithread> mt;
+    if (SUCCEEDED(m_ctx.As(&mt))) mt->SetMultithreadProtected(TRUE);
+
+    // Low latency, and our few milliseconds of GPU work ahead of the game's in
+    // the queue, so the 3D picture never waits behind a game frame (as Stereo
+    // Loom does): at most one frame queued, a higher GPU thread priority, and
+    // the process a class up in the GPU scheduler.
+    {
+        ComPtr<IDXGIDevice1> dxgi1;
+        if (SUCCEEDED(m_dev.As(&dxgi1)))
+        {
+            dxgi1->SetMaximumFrameLatency(1);
+            const HRESULT hp = dxgi1->SetGPUThreadPriority(7);
+            Log("Renderer: GPU thread priority %s", SUCCEEDED(hp) ? "raised" : "unchanged");
+        }
+        typedef LONG(WINAPI * SetClassFn)(HANDLE, int);   // D3DKMTSetProcessSchedulingPriorityClass
+        if (HMODULE gdi = GetModuleHandleW(L"gdi32.dll"))
+            if (auto fn = reinterpret_cast<SetClassFn>(reinterpret_cast<void*>(GetProcAddress(gdi, "D3DKMTSetProcessSchedulingPriorityClass"))))
+            {
+                LONG st = fn(GetCurrentProcess(), 4);          // high
+                if (st != 0) st = fn(GetCurrentProcess(), 3);  // else above normal
+                Log("Renderer: GPU scheduling class %s", st == 0 ? "raised" : "unchanged");
+            }
+    }
+
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = sizeof(Params);
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(m_dev->CreateBuffer(&bd, nullptr, m_cb.GetAddressOf()))) return false;
+
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    if (FAILED(m_dev->CreateSamplerState(&sd, m_linear.GetAddressOf()))) return false;
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    if (FAILED(m_dev->CreateSamplerState(&sd, m_point.GetAddressOf()))) return false;
+
+    Log("Renderer: using GPU %d, %s", m_adapterIndex, Narrow(m_adapterName).c_str());
+    return true;
+}
+
+bool Renderer::LoadShaders(const std::wstring& file)
+{
+    m_shaderError.clear();
+    auto compile = [&](const char* entry, const char* target, ComPtr<ID3DBlob>& blob) -> bool {
+        ComPtr<ID3DBlob> err;
+        const HRESULT hr = D3DCompileFromFile(file.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry, target,
+                                              D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob.GetAddressOf(), err.GetAddressOf());
+        if (FAILED(hr))
+        {
+            m_shaderError = std::string(entry) + ": " +
+                (err ? std::string((const char*)err->GetBufferPointer(), err->GetBufferSize()) : "file not found");
+            Log("Shader error: %s", m_shaderError.c_str());
+            return false;
+        }
+        return true;
+    };
+
+    ComPtr<ID3DBlob> vs, down, up, stereo, game, sbs;
+    if (!compile("VSFull", "vs_5_0", vs) || !compile("PSDownscale", "ps_5_0", down) ||
+        !compile("PSUpsample", "ps_5_0", up) || !compile("PSStereo", "ps_5_0", stereo) ||
+        !compile("PSGameDepth", "ps_5_0", game) || !compile("PSCopySBS", "ps_5_0", sbs))
+        return false;
+
+    ComPtr<ID3D11VertexShader> nvs;
+    ComPtr<ID3D11PixelShader> nd, nu, ns, ng, nc;
+    if (FAILED(m_dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, nvs.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(down->GetBufferPointer(), down->GetBufferSize(), nullptr, nd.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(up->GetBufferPointer(), up->GetBufferSize(), nullptr, nu.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(stereo->GetBufferPointer(), stereo->GetBufferSize(), nullptr, ns.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(game->GetBufferPointer(), game->GetBufferSize(), nullptr, ng.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(sbs->GetBufferPointer(), sbs->GetBufferSize(), nullptr, nc.GetAddressOf())))
+    {
+        m_shaderError = "creating shaders failed";
+        return false;
+    }
+    m_vs = nvs; m_psDown = nd; m_psUp = nu; m_psStereo = ns; m_psGame = ng; m_psCopySbs = nc;
+    Log("Shaders loaded");
+    return true;
+}
+
+void Renderer::ReleaseFrameResources()
+{
+    if (m_ctx) { m_ctx->ClearState(); m_ctx->Flush(); }
+    m_src.Reset(); m_srcSrgb.Reset(); m_srcUnorm.Reset(); m_srcW = m_srcH = 0;
+    m_small.Reset(); m_smallRtv.Reset(); m_smallW = m_smallH = 0; m_pendingSlot = -1;
+    for (int i = 0; i < kRing; ++i) { m_staging[i].Reset(); m_slotFrame[i] = -1; }
+    m_depthLow.Reset(); m_guide.Reset(); m_depthLowSrv.Reset(); m_guideSrv.Reset();
+    m_lowW = m_lowH = m_guideW = m_guideH = 0; m_haveDepth = false;
+    m_depthFull.Reset(); m_out.Reset(); m_outSrv.Reset(); m_depthFullRtv.Reset(); m_outRtv.Reset(); m_depthFullSrv.Reset();
+    m_depthPrev.Reset(); m_depthPrevSrv.Reset(); m_havePrevGame = false;
+    m_eyeW = m_eyeH = m_fullW = m_fullH = 0; m_sharedHandle = nullptr;
+}
+
+bool Renderer::EnsureSource(UINT w, UINT h)
+{
+    if (m_src && w == m_srcW && h == m_srcH) return true;
+    m_src.Reset(); m_srcSrgb.Reset(); m_srcUnorm.Reset();
+    if (FAILED(MakeTexture(m_dev.Get(), w, h, DXGI_FORMAT_B8G8R8A8_TYPELESS, D3D11_BIND_SHADER_RESOURCE,
+                           D3D11_USAGE_DEFAULT, 0, 0, m_src.GetAddressOf())) ||
+        FAILED(MakeSrv(m_dev.Get(), m_src.Get(), DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, m_srcSrgb.GetAddressOf())) ||
+        FAILED(MakeSrv(m_dev.Get(), m_src.Get(), DXGI_FORMAT_B8G8R8A8_UNORM, m_srcUnorm.GetAddressOf())))
+    {
+        Log("Renderer: could not make the %u x %u source texture", w, h);
+        m_src.Reset();
+        return false;
+    }
+    m_srcW = w; m_srcH = h;
+    return true;
+}
+
+bool Renderer::EnsureOutput(UINT eyeW, UINT eyeH)
+{
+    if (m_out && eyeW == m_eyeW && eyeH == m_eyeH) return true;
+    m_out.Reset(); m_outRtv.Reset(); m_outSrv.Reset(); m_depthFull.Reset(); m_depthFullRtv.Reset(); m_depthFullSrv.Reset();
+    m_sharedHandle = nullptr;
+
+    // Both eyes side by side, sRGB-typed (Katanga receivers read that as left eye first).
+    if (FAILED(MakeTexture(m_dev.Get(), eyeW * 2, eyeH, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+                           D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0,
+                           D3D11_RESOURCE_MISC_SHARED, m_out.GetAddressOf())) ||
+        FAILED(m_dev->CreateRenderTargetView(m_out.Get(), nullptr, m_outRtv.GetAddressOf())) ||
+        FAILED(m_dev->CreateShaderResourceView(m_out.Get(), nullptr, m_outSrv.GetAddressOf())))
+    {
+        Log("Renderer: could not make the %u x %u side-by-side texture", eyeW * 2, eyeH);
+        m_out.Reset();
+        return false;
+    }
+    ComPtr<IDXGIResource> res;
+    if (FAILED(m_out.As(&res)) || FAILED(res->GetSharedHandle(&m_sharedHandle)) || !m_sharedHandle)
+    {
+        Log("Renderer: could not share the side-by-side texture");
+        m_out.Reset();
+        return false;
+    }
+
+    m_fullW = std::max(1u, (eyeW + 1) / 2);
+    m_fullH = std::max(1u, (eyeH + 1) / 2);
+    if (FAILED(MakeTexture(m_dev.Get(), m_fullW, m_fullH, DXGI_FORMAT_R16_FLOAT,
+                           D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, 0,
+                           m_depthFull.GetAddressOf())) ||
+        FAILED(m_dev->CreateRenderTargetView(m_depthFull.Get(), nullptr, m_depthFullRtv.GetAddressOf())) ||
+        FAILED(m_dev->CreateShaderResourceView(m_depthFull.Get(), nullptr, m_depthFullSrv.GetAddressOf())))
+    {
+        Log("Renderer: could not make the depth texture");
+        m_out.Reset();
+        return false;
+    }
+    // Last frame's game depth, for the shimmer filter.
+    m_depthPrev.Reset(); m_depthPrevSrv.Reset();
+    if (SUCCEEDED(MakeTexture(m_dev.Get(), m_fullW, m_fullH, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_SHADER_RESOURCE,
+                              D3D11_USAGE_DEFAULT, 0, 0, m_depthPrev.GetAddressOf())))
+        m_dev->CreateShaderResourceView(m_depthPrev.Get(), nullptr, m_depthPrevSrv.GetAddressOf());
+    m_havePrevGame = false;
+    m_eyeW = eyeW; m_eyeH = eyeH;
+    Log("Renderer: output %u x %u per eye (side by side %u x %u)", eyeW, eyeH, eyeW * 2, eyeH);
+    return true;
+}
+
+bool Renderer::EnsureSmall(int w, int h)
+{
+    if (m_small && w == m_smallW && h == m_smallH) return true;
+    m_small.Reset(); m_smallRtv.Reset();
+    for (int i = 0; i < kRing; ++i) { m_staging[i].Reset(); m_slotFrame[i] = -1; }
+    m_pendingSlot = -1;
+    if (FAILED(MakeTexture(m_dev.Get(), w, h, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET,
+                           D3D11_USAGE_DEFAULT, 0, 0, m_small.GetAddressOf())) ||
+        FAILED(m_dev->CreateRenderTargetView(m_small.Get(), nullptr, m_smallRtv.GetAddressOf())))
+    {
+        m_small.Reset();
+        return false;
+    }
+    for (int i = 0; i < kRing; ++i)
+    {
+        if (FAILED(MakeTexture(m_dev.Get(), w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 0, D3D11_USAGE_STAGING,
+                               D3D11_CPU_ACCESS_READ, 0, m_staging[i].GetAddressOf())))
+        {
+            m_small.Reset();
+            return false;
+        }
+    }
+    m_smallW = w; m_smallH = h;
+    Log("Renderer: depth model input %d x %d", w, h);
+    return true;
+}
+
+bool Renderer::EnsureLow(int w, int h, int gw, int gh)
+{
+    if (m_depthLow && w == m_lowW && h == m_lowH && gw == m_guideW && gh == m_guideH) return true;
+    m_depthLow.Reset(); m_depthLowSrv.Reset(); m_guide.Reset(); m_guideSrv.Reset();
+    if (FAILED(MakeTexture(m_dev.Get(), w, h, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE,
+                           D3D11_USAGE_DYNAMIC, D3D11_CPU_ACCESS_WRITE, 0, m_depthLow.GetAddressOf())) ||
+        FAILED(m_dev->CreateShaderResourceView(m_depthLow.Get(), nullptr, m_depthLowSrv.GetAddressOf())) ||
+        FAILED(MakeTexture(m_dev.Get(), gw, gh, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE,
+                           D3D11_USAGE_DYNAMIC, D3D11_CPU_ACCESS_WRITE, 0, m_guide.GetAddressOf())) ||
+        FAILED(m_dev->CreateShaderResourceView(m_guide.Get(), nullptr, m_guideSrv.GetAddressOf())))
+    {
+        m_depthLow.Reset();
+        return false;
+    }
+    m_lowW = w; m_lowH = h; m_guideW = gw; m_guideH = gh;
+    return true;
+}
+
+void Renderer::UploadDepth(const DepthResult& r)
+{
+    D3D11_MAPPED_SUBRESOURCE ms{};
+    if (SUCCEEDED(m_ctx->Map(m_depthLow.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)))
+    {
+        for (int y = 0; y < r.h; ++y)
+            memcpy((uint8_t*)ms.pData + (size_t)y * ms.RowPitch, &r.depth[(size_t)y * r.w], (size_t)r.w * sizeof(float));
+        m_ctx->Unmap(m_depthLow.Get(), 0);
+    }
+    if (SUCCEEDED(m_ctx->Map(m_guide.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)))
+    {
+        for (int y = 0; y < r.gh; ++y)
+            memcpy((uint8_t*)ms.pData + (size_t)y * ms.RowPitch, &r.guide[(size_t)y * r.gw * 4], (size_t)r.gw * 4);
+        m_ctx->Unmap(m_guide.Get(), 0);
+    }
+}
+
+void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, float guideTexelY,
+                         float eyeSign, const Config& cfg, bool showDepth)
+{
+    D3D11_MAPPED_SUBRESOURCE ms{};
+    if (FAILED(m_ctx->Map(m_cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) return;
+    Params p{};
+    p.lowTexel[0] = lowTexelX;   p.lowTexel[1] = lowTexelY;
+    p.guideTexel[0] = guideTexelX; p.guideTexel[1] = guideTexelY;
+    p.eyeSign = eyeSign;
+    p.strength = cfg.strength;
+    p.convergence = cfg.convergence;
+    p.edgeSigma = cfg.edgeSigma;
+    // Search steps: about one per 1.5 pixels of the largest possible shift
+    // (the refinement after the hit gets sub-pixel accuracy), up to the setting.
+    const float shiftPx = cfg.strength * (1.0f + (m_gameLive ? cfg.gunPop : 0.0f)) * (float)m_eyeW;
+    p.steps = std::clamp((int)std::ceil(shiftPx / 1.5f), 8, std::max(8, cfg.steps));
+    p.showDepth = showDepth ? 1 : 0;
+    p.hasDepth = (m_haveDepth || m_gameLive) ? 1.0f : 0.0f;
+    p.gameScale = cfg.gameDepthScale;
+    p.depthCurve = cfg.depthCurve;
+    p.gameSmooth = m_havePrevGame ? cfg.gameDepthSmoothing : 0.0f;
+    p.gunPop = m_gameLive ? cfg.gunPop : 0.0f;
+    p.gunRange = cfg.gunRange;
+    memcpy(ms.pData, &p, sizeof(p));
+    m_ctx->Unmap(m_cb.Get(), 0);
+}
+
+void Renderer::Draw(ID3D11RenderTargetView* rtv, float x, float y, float w, float h,
+                    ID3D11PixelShader* ps, ID3D11ShaderResourceView* const* srvs, UINT count)
+{
+    ID3D11ShaderResourceView* none[3] = {};
+    m_ctx->PSSetShaderResources(0, 3, none);
+    m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    D3D11_VIEWPORT vp{ x, y, w, h, 0.0f, 1.0f };
+    m_ctx->RSSetViewports(1, &vp);
+    m_ctx->IASetInputLayout(nullptr);
+    m_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    m_ctx->VSSetShader(m_vs.Get(), nullptr, 0);
+    m_ctx->PSSetShader(ps, nullptr, 0);
+    m_ctx->PSSetConstantBuffers(0, 1, m_cb.GetAddressOf());
+    ID3D11SamplerState* samplers[2] = { m_linear.Get(), m_point.Get() };
+    m_ctx->PSSetSamplers(0, 2, samplers);
+    m_ctx->PSSetShaderResources(0, count, srvs);
+    m_ctx->Draw(3, 0);
+}
+
+bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT cw, UINT ch, DepthEngine& depth,
+                            const Config& cfg, bool showDepth, ID3D11ShaderResourceView* gameDepth, bool sbsInput)
+{
+    m_gameLive = gameDepth != nullptr && m_psGame;
+    if (!m_gameLive) m_havePrevGame = false;
+    if (!m_vs || !EnsureSource(cw, ch)) return false;
+
+    D3D11_BOX box{ cropX, cropY, 0, cropX + cw, cropY + ch, 1 };
+    m_ctx->CopySubresourceRegion(m_src.Get(), 0, 0, 0, 0, frame, 0, &box);
+
+    // On the Odyssey's lens each eye only ever sees half of the screen's
+    // columns, so with the built-in weave each eye is made half as wide: the
+    // same sharpness on screen for half the work.
+    const float eyeScaleX = cfg.renderScale * ((cfg.halfWidthEyes || sbsInput) ? 0.5f : 1.0f);
+    const UINT eyeW = std::max(64u, (UINT)std::lround(cw * eyeScaleX));
+    const UINT eyeH = std::max(64u, (UINT)std::lround(ch * cfg.renderScale));
+    if (!EnsureOutput(eyeW, eyeH)) return false;
+
+    if (sbsInput && m_psCopySbs)
+    {
+        // Real stereo from the game: each half straight to its eye.
+        for (int eye = 0; eye < 2; ++eye)
+        {
+            float sign = eye == 0 ? 1.0f : -1.0f;
+            if (cfg.swapEyes) sign = -sign;
+            SetParams(0, 0, 0, 0, sign, cfg, false);
+            ID3D11ShaderResourceView* srvs[1] = { m_srcSrgb.Get() };
+            Draw(m_outRtv.Get(), (float)(eye * eyeW), 0, (float)eyeW, (float)eyeH, m_psCopySbs.Get(), srvs, 1);
+        }
+        ID3D11ShaderResourceView* none[3] = {};
+        m_ctx->PSSetShaderResources(0, 3, none);
+        ID3D11RenderTargetView* noRtv = nullptr;
+        m_ctx->OMSetRenderTargets(1, &noRtv, nullptr);
+        m_ctx->Flush();
+        return true;
+    }
+
+    int mw = 0, mh = 0;
+    if (!depth.FixedSize(mw, mh))
+    {
+        if (cfg.squareSize > 0) mw = mh = cfg.squareSize;   // squeezed square: the depth is stretched back by UV
+        else ModelSize(cw, ch, cfg.depthWidth, mw, mh);
+    }
+    if (!m_gameLive && !EnsureSmall(mw, mh)) return false;
+
+    // 1. Feed the depth model every frame: shrink this frame into the ring, then
+    //    hand over the newest earlier copy the GPU has finished. The engine
+    //    queues it if still busy, replacing any older one that hasn't started,
+    //    so it always works on the freshest picture and never sits idle.
+    LARGE_INTEGER now, freq;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&freq);
+    if (m_gameLive)
+    {
+        // The game's own depth: exact, so the AI model gets a rest.
+        if (m_depthPrev && m_havePrevGame) m_ctx->CopyResource(m_depthPrev.Get(), m_depthFull.Get());
+        SetParams(0, 0, 0, 0, 0, cfg, showDepth);
+        ID3D11ShaderResourceView* srvs[3] = { nullptr, gameDepth, m_depthPrevSrv.Get() };
+        Draw(m_depthFullRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psGame.Get(), srvs, 3);
+        m_havePrevGame = m_depthPrev != nullptr;
+    }
+    else if (depth.Ready() && cfg.depthMaxRate > 0)
+    {
+        // Capped: shrink and copy a frame when one is due, read it back on a
+        // later frame, then wait. The GPU time saved goes to the game.
+        const double since = (double)(now.QuadPart - m_lastFeed.QuadPart) / (double)freq.QuadPart;
+        if (m_pendingSlot >= 0)
+        {
+            D3D11_MAPPED_SUBRESOURCE ms{};
+            const HRESULT hr = m_ctx->Map(m_staging[m_pendingSlot].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &ms);
+            if (SUCCEEDED(hr))
+            {
+                depth.Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh);
+                m_ctx->Unmap(m_staging[m_pendingSlot].Get(), 0);
+                m_pendingSlot = -1;
+            }
+            else if (hr != DXGI_ERROR_WAS_STILL_DRAWING)
+                m_pendingSlot = -1;
+        }
+        else if (since >= 1.0 / cfg.depthMaxRate && !depth.Busy())
+        {
+            SetParams(0, 0, 1.0f / mw, 1.0f / mh, 0, cfg, false);
+            ID3D11ShaderResourceView* srvs[1] = { m_srcUnorm.Get() };
+            Draw(m_smallRtv.Get(), 0, 0, (float)mw, (float)mh, m_psDown.Get(), srvs, 1);
+            m_ctx->CopyResource(m_staging[0].Get(), m_small.Get());
+            m_pendingSlot = 0;
+            m_lastFeed = now;
+        }
+    }
+    else if (depth.Ready())
+    {
+        m_pendingSlot = -1;
+        const int slot = (int)(m_frameNo % kRing);
+        SetParams(0, 0, 1.0f / mw, 1.0f / mh, 0, cfg, false);
+        ID3D11ShaderResourceView* srvs[1] = { m_srcUnorm.Get() };
+        Draw(m_smallRtv.Get(), 0, 0, (float)mw, (float)mh, m_psDown.Get(), srvs, 1);
+        m_ctx->CopyResource(m_staging[slot].Get(), m_small.Get());
+        m_slotFrame[slot] = m_frameNo;
+
+        for (int age = 1; age < kRing; ++age)   // newest first
+        {
+            if (m_frameNo < age) break;
+            const int s = (int)((m_frameNo - age) % kRing);
+            if (m_slotFrame[s] != m_frameNo - age) continue;   // empty, or already handed over
+            D3D11_MAPPED_SUBRESOURCE ms{};
+            const HRESULT hr = m_ctx->Map(m_staging[s].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &ms);
+            if (hr == DXGI_ERROR_WAS_STILL_DRAWING) continue;
+            if (SUCCEEDED(hr))
+            {
+                depth.Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh);
+                m_ctx->Unmap(m_staging[s].Get(), 0);
+            }
+            for (int k = age; k < kRing; ++k)   // this one and anything older are done with
+            {
+                if (m_frameNo < k) break;
+                const int o = (int)((m_frameNo - k) % kRing);
+                if (m_slotFrame[o] == m_frameNo - k) m_slotFrame[o] = -1;
+            }
+            break;
+        }
+        ++m_frameNo;
+    }
+
+    // 2. A new depth map?
+    DepthResult r;
+    if (!m_gameLive && depth.Take(r) && r.w > 0 && r.h > 0 && r.gw > 0 && r.gh > 0)
+    {
+        if (EnsureLow(r.w, r.h, r.gw, r.gh))
+        {
+            UploadDepth(r);
+            m_haveDepth = true;
+        }
+    }
+
+    // 3. Refine the depth to the picture's edges (half the eye's resolution).
+    if (m_haveDepth && !m_gameLive)
+    {
+        SetParams(1.0f / m_lowW, 1.0f / m_lowH, 1.0f / m_guideW, 1.0f / m_guideH, 0, cfg, showDepth);
+        ID3D11ShaderResourceView* srvs[3] = { m_srcUnorm.Get(), m_depthLowSrv.Get(), m_guideSrv.Get() };
+        Draw(m_depthFullRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psUp.Get(), srvs, 3);
+    }
+
+    // 4. Both eyes, side by side.
+    for (int eye = 0; eye < 2; ++eye)
+    {
+        float sign = eye == 0 ? 1.0f : -1.0f;   // +1: left eye
+        if (cfg.swapEyes) sign = -sign;
+        SetParams(m_lowW ? 1.0f / m_lowW : 0, m_lowH ? 1.0f / m_lowH : 0, 0, 0, sign, cfg, showDepth);
+        ID3D11ShaderResourceView* srvs[2] = { m_srcSrgb.Get(), m_depthFullSrv.Get() };
+        Draw(m_outRtv.Get(), (float)(eye * eyeW), 0, (float)eyeW, (float)eyeH, m_psStereo.Get(), srvs, 2);
+    }
+
+    ID3D11ShaderResourceView* none[3] = {};
+    m_ctx->PSSetShaderResources(0, 3, none);
+    ID3D11RenderTargetView* noRtv = nullptr;
+    m_ctx->OMSetRenderTargets(1, &noRtv, nullptr);
+    m_ctx->Flush();   // let the receiver see the finished picture as soon as possible
+    return true;
+}

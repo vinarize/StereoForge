@@ -1,0 +1,1222 @@
+// StereoForge: real-time 2D-to-3D for any game, for glasses-free 3D displays.
+//
+//   game window --(Windows.Graphics.Capture, on the GPU)--> StereoForge
+//     -> Depth Anything V2 (ONNX Runtime + DirectML, its own thread)
+//     -> edge-aware depth refinement -> occlusion-correct stereo views
+//     -> eye-tracked weave on the Samsung Odyssey 3D, done by StereoForge itself
+//        through Leia's SR runtime (output = direct), or by Stereo Loom from a
+//        shared side-by-side texture (output = stereoloom, Katanga protocol)
+//
+// StereoForge has no window of its own, so the game keeps focus and your
+// controller, keyboard and mouse keep working. It lives in the tray.
+
+#include <windows.h>
+#include <shellapi.h>
+#include <dwmapi.h>
+
+#include <algorithm>
+#include <cwctype>
+#include <string>
+#include <vector>
+
+#include "capture.h"
+#include "config.h"
+#include "depth.h"
+#include "katanga.h"
+#include "sr_direct.h"
+#include "gamedepth.h"
+#include "sliders.h"
+#include "renderer.h"
+
+namespace
+{
+    constexpr UINT WM_TRAY = WM_APP + 1;
+
+    enum : int
+    {
+        HK_TOGGLE = 1, HK_DEPTH_UP, HK_DEPTH_DOWN, HK_POP_MORE, HK_POP_LESS,
+        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS,
+    };
+    enum : UINT
+    {
+        ID_START = 100, ID_START_DELAYED, ID_STOP, ID_SHOW_DEPTH, ID_SWAP, ID_SETTINGS, ID_RELOAD, ID_LOG, ID_QUIT,
+        ID_MODEL_FIRST = 200,   // + index into kModels
+        ID_RATE_FIRST = 300,    // + index into kRates
+        ID_OUT_DIRECT = 400, ID_OUT_LOOM, ID_GAME_DEPTH, ID_SLIDERS, ID_SBS, ID_KBHOOK,
+    };
+
+    struct App
+    {
+        Config cfg;
+        std::wstring dir, cfgPath, logPath, shaderPath;
+
+        Renderer renderer;
+        DepthEngine depth;
+        WindowCapture capture;
+        KatangaPublisher katanga;
+        SRDirect sr;
+        GameDepth gameDepth;
+        SliderPanel sliders;
+        double msRender = 0, msShow = 0;    // time spent per 2 s, for the log
+        bool directFrame = false;       // there is a picture to weave
+        unsigned weaves = 0;
+        bool vsyncOwed = false;
+        DWORD delayedStart = 0;
+        bool wasFront = true;           // the game was in front at the last weave         // tray "start in 5 s": when to take the front window         // took a refresh slot without presenting: present without waiting
+        bool sbs = false;                // the target already shows side-by-side 3D
+        bool sbsNext = false;            // tray: treat the next window started as side by side
+        bool sbsSession = false;         // side by side for this window only (browsers, players), not remembered
+        bool gameDepthNotified = false;
+        bool direct = false;            // this session weaves itself (output = direct and the runtime works)
+        bool directShown = false;
+
+        HWND hwnd = nullptr;
+        HWND anchor = nullptr;          // invisible window over the game's screen (see ShowAnchor)
+        NOTIFYICONDATAW nid{};
+        bool trayAdded = false;
+
+        HWND target = nullptr;
+        HWND userStopped = nullptr;     // don't auto-restart on this window until it changes
+        bool active = false;
+        bool showDepth = false;
+        bool running = true;
+        HANDLE published = nullptr;
+        DWORD fgSince = 0;              // when the game came to the front (for the first send)
+        DWORD publishNotBefore = 0;     // after switching windows: a pause, so Stereo Loom notices
+        DWORD anchorTick = 0;
+        RECT anchorRect{};
+        bool waitNotified = false;
+        DWORD lastSearch = 0;
+
+        unsigned frames = 0;
+        DWORD fpsTick = 0;
+        float fps = 0.0f;
+        unsigned depthCount = 0;
+        bool warnedDepthFail = false;
+        std::wstring modelLabel;
+    } g;
+
+    std::wstring WindowTitle(HWND h)
+    {
+        wchar_t buf[512] = {};
+        GetWindowTextW(h, buf, 512);
+        return buf;
+    }
+
+    std::wstring Lower(std::wstring s);
+
+    // A short, stable part of a window title to remember a game by.
+    std::wstring TitleKey(HWND h)
+    {
+        std::wstring t = WindowTitle(h);
+        while (!t.empty() && (t.back() == L' ' || t.back() == L';')) t.pop_back();
+        for (wchar_t& c : t) if (c == L';') c = L' ';
+        return t.substr(0, 40);
+    }
+
+    bool IsSbsGame(const std::wstring& list, HWND h)
+    {
+        const std::wstring title = Lower(WindowTitle(h));
+        size_t pos = 0;
+        while (pos <= list.size())
+        {
+            size_t end = list.find(L';', pos);
+            if (end == std::wstring::npos) end = list.size();
+            std::wstring key = list.substr(pos, end - pos);
+            while (!key.empty() && key.front() == L' ') key.erase(0, 1);
+            while (!key.empty() && key.back() == L' ') key.pop_back();
+            if (!key.empty() && title.find(Lower(key)) != std::wstring::npos) return true;
+            pos = end + 1;
+        }
+        return false;
+    }
+
+    std::wstring Lower(std::wstring s)
+    {
+        for (auto& c : s) c = (wchar_t)towlower(c);
+        return s;
+    }
+
+    void Notify(const std::wstring& text, bool error = false)
+    {
+        Log("%s", Narrow(text).c_str());
+        if (!g.trayAdded) return;
+        g.nid.uFlags = NIF_INFO;
+        wcsncpy_s(g.nid.szInfoTitle, L"StereoForge", _TRUNCATE);
+        wcsncpy_s(g.nid.szInfo, text.c_str(), _TRUNCATE);
+        g.nid.dwInfoFlags = error ? NIIF_ERROR : NIIF_INFO;
+        Shell_NotifyIconW(NIM_MODIFY, &g.nid);
+    }
+
+    void UpdateTooltip()
+    {
+        if (!g.trayAdded) return;
+        wchar_t tip[128];
+        if (g.active)
+            swprintf_s(tip, L"StereoForge: 3D on, %.0f fps\nDepth %.1f%%, pop-out %.2f",
+                       g.fps, g.cfg.strength * 100.0f, 1.0f - g.cfg.convergence);
+        else
+            swprintf_s(tip, L"StereoForge: waiting\nCtrl+Alt+3 on the game to start");
+        g.nid.uFlags = NIF_TIP;
+        wcsncpy_s(g.nid.szTip, tip, _TRUNCATE);
+        Shell_NotifyIconW(NIM_MODIFY, &g.nid);
+    }
+
+    struct FindCtx { std::wstring needle; HWND best = nullptr; long bestArea = 0; };
+
+    // Browsers, Claude, Explorer and editors can have the game's name in their
+    // title (a web page or chat about it); the search for the game skips them.
+    bool IsNotAGame(HWND h)
+    {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!p) return false;
+        wchar_t path[MAX_PATH] = {};
+        DWORD n = MAX_PATH;
+        const bool ok = QueryFullProcessImageNameW(p, 0, path, &n);
+        CloseHandle(p);
+        if (!ok) return false;
+        std::wstring exe = Lower(path);
+        exe = exe.substr(exe.find_last_of(L'\\') + 1);
+        static const wchar_t* skip[] = { L"claude.exe", L"chrome.exe", L"msedge.exe", L"firefox.exe", L"opera.exe",
+                                         L"brave.exe", L"vivaldi.exe", L"explorer.exe", L"notepad.exe", L"code.exe",
+                                         L"discord.exe", L"steamwebhelper.exe" };
+        for (const wchar_t* s : skip) if (exe == s) return true;
+        return false;
+    }
+
+    BOOL CALLBACK FindProc(HWND h, LPARAM lp)
+    {
+        auto* ctx = reinterpret_cast<FindCtx*>(lp);
+        if (h == g.hwnd || !IsWindowVisible(h) || IsIconic(h)) return TRUE;
+        if (Lower(WindowTitle(h)).find(ctx->needle) == std::wstring::npos) return TRUE;
+        if (IsNotAGame(h)) return TRUE;
+        RECT r{};
+        GetClientRect(h, &r);
+        const long area = (r.right - r.left) * (r.bottom - r.top);
+        if (area > ctx->bestArea) { ctx->bestArea = area; ctx->best = h; }
+        return TRUE;
+    }
+
+    // window_title may list several games, ";" between them.
+    HWND FindGameWindow()
+    {
+        const std::wstring list = g.cfg.windowTitle + L";";
+        size_t pos = 0, end;
+        while ((end = list.find(L';', pos)) != std::wstring::npos)
+        {
+            std::wstring key = list.substr(pos, end - pos);
+            pos = end + 1;
+            while (!key.empty() && key.front() == L' ') key.erase(0, 1);
+            while (!key.empty() && key.back() == L' ') key.pop_back();
+            if (key.empty()) continue;
+            FindCtx ctx;
+            ctx.needle = Lower(key);
+            EnumWindows(FindProc, reinterpret_cast<LPARAM>(&ctx));
+            if (ctx.bestArea > 0) return ctx.best;
+        }
+        return nullptr;
+    }
+
+    // The window's inside (no title bar or frame), in screen pixels.
+    bool ClientScreenRect(HWND h, RECT& r)
+    {
+        RECT cr{};
+        POINT tl{ 0, 0 };
+        if (!GetClientRect(h, &cr) || !ClientToScreen(h, &tl) || cr.right <= 0 || cr.bottom <= 0) return false;
+        r = { tl.x, tl.y, tl.x + cr.right, tl.y + cr.bottom };
+        return true;
+    }
+
+    // Stereo Loom draws a Katanga picture over the sender's own window, falling
+    // back to whatever window was last in front. So StereoForge shows one: fully
+    // transparent, click-through, never focused, just behind the game and
+    // covering the game's whole screen, which makes Stereo Loom fill the display.
+    void ShowAnchor(HWND target)
+    {
+        RECT r{};
+        if (!ClientScreenRect(target, r)) return;   // the window's inside (the whole screen for a fullscreen game)
+        if (!g.anchor)
+        {
+            WNDCLASSEXW wc{};
+            wc.cbSize = sizeof(wc);
+            wc.lpfnWndProc = DefWindowProcW;
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.lpszClassName = L"StereoForgeAnchor";
+            RegisterClassExW(&wc);
+            g.anchor = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                                       wc.lpszClassName, L"StereoForge 3D", WS_POPUP,
+                                       r.left, r.top, r.right - r.left, r.bottom - r.top,
+                                       nullptr, nullptr, wc.hInstance, nullptr);
+            if (!g.anchor) { Log("Could not create the screen anchor window (%lu)", GetLastError()); return; }
+            SetLayeredWindowAttributes(g.anchor, 0, 0, LWA_ALPHA);   // fully see-through
+        }
+        SetWindowPos(g.anchor, target, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (!EqualRect(&r, &g.anchorRect))
+            Log("Anchor: %ld,%ld %ld x %ld", r.left, r.top, r.right - r.left, r.bottom - r.top);
+        g.anchorRect = r;
+    }
+
+    void HideAnchor()
+    {
+        if (g.anchor) ShowWindow(g.anchor, SW_HIDE);
+    }
+
+    void Stop3D(const wchar_t* why)
+    {
+        if (!g.active) return;
+        g.capture.Stop();
+        g.katanga.Stop();
+        HideAnchor();
+        g.sr.Hide();
+        g.directShown = false;
+        g.directFrame = false;
+        g.vsyncOwed = false;
+        g.wasFront = true;
+        g.gameDepth.Close();
+        g.gameDepthNotified = false;
+        g.renderer.ReleaseFrameResources();
+        g.active = false;
+        g.published = nullptr;
+        g.target = nullptr;
+        if (why) Notify(why);
+        UpdateTooltip();
+    }
+
+    void BringToFront(HWND h);
+    void SetKeyboardHook(bool on);
+
+    void Start3D(HWND target)
+    {
+        if (!target || target == g.hwnd) return;
+        g.direct = false;
+        if (g.cfg.output == L"direct")
+        {
+            if (g.sr.Init(g.renderer.Device(), g.renderer.Context())) g.direct = true;
+            else
+            {
+                Log("Output: built-in 3D unavailable (%s); using Stereo Loom", g.sr.Error().c_str());
+                Notify(L"Built-in 3D isn't available (" + Widen(g.sr.Error()) + L"), so the 3D goes to Stereo Loom.\nStart Stereo Loom, or see the log.", true);
+            }
+        }
+        if (g.active)
+        {
+            const bool wasDirect = g.direct;
+            Stop3D(nullptr);
+            g.direct = wasDirect;
+            // Stereo Loom picks the window to draw over only when a sender
+            // starts, and checks about twice a second: stay quiet long enough
+            // for it to see the old picture end.
+            if (!g.direct) g.publishNotBefore = GetTickCount() + 1500;
+        }
+        if (!g.capture.Start(g.renderer.Device(), target))
+        {
+            Notify(L"Couldn't capture \"" + WindowTitle(target) + L"\". Is it a game window (not minimised)?", true);
+            return;
+        }
+        if (!g.direct) ShowAnchor(target);   // before the first frame is sent, so Stereo Loom finds it
+        else
+        {
+            Log("Output: built-in 3D (Leia SR runtime), no Stereo Loom needed");
+            // The 3D picture covers the whole game, so you can't see what's
+            // really on top underneath it. If another window (the Xbox app,
+            // File Explorer...) lies over the game, your clicks would land on
+            // it. Put the game on top first.
+            BringToFront(target);
+        }
+        g.fgSince = 0;
+        g.waitNotified = false;
+        SetForegroundWindow(target);   // may be refused by Windows; Tick waits for it either way
+        g.target = target;
+        g.active = true;
+        g.userStopped = nullptr;
+        g.frames = 0;
+        g.fpsTick = GetTickCount();
+        g.depth.ResetHistory();
+        // Side by side: a game on the list, or the "next window is side by side"
+        // choice from the tray (for videos in a browser or player).
+        g.sbs = g.sbsNext || IsSbsGame(g.cfg.sbsGames, target);
+        g.sbsSession = g.sbsNext;
+        g.sbsNext = false;
+        if (g.sbs) Log("Input: the game shows side-by-side 3D itself; passing it straight through");
+        std::wstring msg = L"3D on: " + WindowTitle(target);
+        if (g.sbs) msg += L"\n(the game's own side-by-side 3D)";
+        if (!g.depth.Ready() && !g.depth.Failed()) msg += L"\n(the depth model is still loading)";
+        Notify(msg);
+        UpdateTooltip();
+    }
+
+    void SaveSettings()
+    {
+        g.cfg.Save(g.cfgPath);
+        g.depth.SetTuning(g.cfg.depthCurve, g.cfg.temporal);
+        UpdateTooltip();
+    }
+
+    void ShowSliders()
+    {
+        g.sliders.Show(GetModuleHandleW(nullptr), &g.cfg, [](bool save) {
+            if (save) SaveSettings();
+            else { g.depth.SetTuning(g.cfg.depthCurve, g.cfg.temporal); UpdateTooltip(); }
+        });
+    }
+
+    bool FileExists(const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+    // The built-in models: file, how each wants its input, what it gives back.
+    struct ModelInfo
+    {
+        const wchar_t* key;
+        const wchar_t* file;      // file name in the models folder
+        const wchar_t* label;
+        DepthNorm norm;
+        DepthOutput output;
+        int square;               // square input size (0: keeps the picture's shape; -1: the v3_size setting)
+    };
+    const ModelInfo kModels[] = {
+        { L"v3",      L"da3_mono_large_fp16.onnx",           L"Depth Anything 3 Large (best)", DepthNorm::ImageNet, DepthOutput::Disparity, -1  },
+        { L"v3base",  L"da3_base.onnx",                      L"Depth Anything 3 Base",         DepthNorm::ImageNet, DepthOutput::Depth,     518 },
+        { L"v3small", L"da3_small.onnx",                     L"Depth Anything 3 Small",        DepthNorm::ImageNet, DepthOutput::Depth,     518 },
+        { L"v2large", L"depth_anything_v2_large_fp16.onnx",  L"Depth Anything V2 Large",       DepthNorm::ImageNet, DepthOutput::Disparity, 0   },
+        { L"v2base",  L"depth_anything_v2_base_fp16.onnx",   L"Depth Anything V2 Base",        DepthNorm::ImageNet, DepthOutput::Disparity, 0   },
+        { L"v2",      L"depth_anything_v2_small_fp16.onnx",  L"Depth Anything V2 Small",       DepthNorm::ImageNet, DepthOutput::Disparity, 0   },
+        { L"yolo26s", L"yolo26s_depth.onnx",                 L"YOLO26s depth",                 DepthNorm::Unit,     DepthOutput::Depth,     768 },
+        { L"yolo26n", L"yolo26n_depth.onnx",                 L"YOLO26n depth (fastest)",       DepthNorm::Unit,     DepthOutput::Depth,     768 },
+    };
+    const size_t kV2Small = 5;   // the fallback
+
+    const ModelInfo* FindModel(const std::wstring& key)
+    {
+        for (const ModelInfo& m : kModels) if (key == m.key) return &m;
+        return nullptr;
+    }
+
+    const int kRates[] = { 0, 30, 20, 15 };   // depth updates a second (0 = every frame)
+
+    std::wstring ModelPath(const ModelInfo& m) { return g.dir + L"\\models\\" + m.file; }
+
+    // Works out which model file to use from the depth_model setting, falling
+    // back to V2 if the chosen one hasn't been downloaded, and starts the
+    // depth engine on it.
+    bool StartDepth()
+    {
+        std::wstring want = Lower(g.cfg.depthModel);
+        if (want == L"midas") want = L"v2";   // MiDaS was removed
+        std::wstring model;
+        DepthNorm norm = DepthNorm::ImageNet;
+        DepthOutput output = DepthOutput::Disparity;
+        g.cfg.squareSize = 0;
+
+        if (const ModelInfo* m = FindModel(want))
+        {
+            if (FileExists(ModelPath(*m)))
+            {
+                model = ModelPath(*m);
+                norm = m->norm;
+                output = m->output;
+                g.modelLabel = m->label;
+                g.cfg.squareSize = m->square < 0 ? g.cfg.v3Size : m->square;   // fixed-size models also correct this themselves
+                if (m->square < 0) g.modelLabel += L", " + std::to_wstring(g.cfg.v3Size);
+            }
+            else if (want != L"v2")
+            {
+                const bool yolo = want.rfind(L"yolo", 0) == 0;
+                Notify(std::wstring(m->label) + L" isn't downloaded yet, so V2 Small is used.\n" +
+                       (yolo ? L"Run export_models.bat to make it." : L"Run get_files.bat to get it."));
+            }
+        }
+        else
+        {
+            model = g.cfg.depthModel;
+            if (model.size() < 2 || model[1] != L':') model = g.dir + L"\\" + model;
+            if (!FileExists(model)) { Notify(L"Model not found:\n" + model + L"\nUsing V2 instead.", true); model.clear(); }
+            else
+            {
+                g.cfg.squareSize = g.cfg.depthSquare;
+                norm = g.cfg.depthNorm == L"half" ? DepthNorm::Half : g.cfg.depthNorm == L"unit" ? DepthNorm::Unit : DepthNorm::ImageNet;
+                output = g.cfg.depthOutput == L"depth" ? DepthOutput::Depth : DepthOutput::Disparity;
+                g.modelLabel = L"your own model";
+            }
+        }
+        if (model.empty())
+        {
+            const std::wstring v2h = ModelPath(kModels[kV2Small]);
+            model = FileExists(v2h) ? v2h : g.dir + L"\\models\\depth_anything_v2_small.onnx";
+            norm = DepthNorm::ImageNet;
+            output = DepthOutput::Disparity;
+            g.modelLabel = L"Depth Anything V2 Small";
+        }
+
+        g.depth.Stop();
+        g.depth.SetTuning(g.cfg.depthCurve, g.cfg.temporal);
+        g.depth.ResetHistory();
+        g.warnedDepthFail = false;
+        Log("Depth model: %s", Narrow(model).c_str());
+        if (!g.depth.Start(model, g.renderer.AdapterIndex(), norm, output))
+        {
+            Notify(L"Depth model not found:\n" + model + L"\nRun get_files.bat to download it.", true);
+            return false;
+        }
+        return true;
+    }
+
+    void SwitchModel(const wchar_t* which)
+    {
+        if (Lower(g.cfg.depthModel) == which) return;
+        g.cfg.depthModel = which;
+        g.cfg.Save(g.cfgPath);
+        if (StartDepth()) Notify(L"Switching to " + g.modelLabel + L" (takes a few seconds)");
+    }
+
+    void ReloadSettings()
+    {
+        const Config old = g.cfg;
+        g.cfg = Config{};
+        g.cfg.Load(g.cfgPath);
+        g.cfg.squareSize = old.squareSize;
+        g.depth.SetTuning(g.cfg.depthCurve, g.cfg.temporal);
+        if (!g.renderer.LoadShaders(g.shaderPath))
+            Notify(L"Shader error (kept the old shaders):\n" + Widen(g.renderer.ShaderError()).substr(0, 200), true);
+        if (Lower(old.depthModel) != Lower(g.cfg.depthModel) || old.v3Size != g.cfg.v3Size || old.depthSquare != g.cfg.depthSquare ||
+            old.depthNorm != g.cfg.depthNorm || old.depthOutput != g.cfg.depthOutput)
+            StartDepth();   // a different model or size: load it afresh
+        else if (old.depthWidth != g.cfg.depthWidth)
+            g.depth.ResetHistory();
+        if (old.output != g.cfg.output && g.active) { HWND t = g.target; Stop3D(nullptr); Start3D(t); }
+        if (old.keyboardHook != g.cfg.keyboardHook) SetKeyboardHook(g.cfg.keyboardHook);
+        Notify(L"Settings reloaded");
+        UpdateTooltip();
+    }
+
+    // Ctrl+Alt+3: 3D on the window in front; again on the same window: off;
+    // on a different window: move the 3D to it.
+    void ToggleFromForeground()
+    {
+        HWND fg = GetForegroundWindow();
+        wchar_t cls[64] = L"";
+        if (fg) GetClassNameW(fg, cls, 64);
+        const bool staging = wcscmp(cls, L"ForegroundStaging") == 0;   // Windows' stand-in while focus moves
+        const bool usable = fg && !staging && fg != g.hwnd && fg != g.anchor && fg != GetDesktopWindow() && fg != GetShellWindow();
+        DWORD fgPid = 0, gamePid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &fgPid);
+        if (g.active) GetWindowThreadProcessId(g.target, &gamePid);
+        if (g.active && (!usable || fg == g.target || (fgPid && fgPid == gamePid) || fg == g.sr.Window()))
+        {
+            g.userStopped = g.target;
+            Stop3D(L"3D off");
+            return;
+        }
+        if (!usable)
+        {
+            Notify(L"Click on the game or window first, then press Ctrl+Alt+3.");
+            return;
+        }
+        Start3D(fg);
+    }
+
+    void ShowMenu()
+    {
+        HMENU m = CreatePopupMenu();
+        AppendMenuW(m, MF_STRING, ID_SLIDERS, L"3D sliders...\tCtrl+Alt+A");
+        if (g.active) AppendMenuW(m, MF_STRING, ID_STOP, (L"Stop 3D on \"" + WindowTitle(g.target).substr(0, 40) + L"\"").c_str());
+        else
+        {
+            AppendMenuW(m, MF_STRING, ID_START, L"Start 3D on the game");
+            AppendMenuW(m, MF_STRING, ID_START_DELAYED, L"Start 3D on the window I switch to (5 s)");
+        }
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING | (g.showDepth ? MF_CHECKED : 0), ID_SHOW_DEPTH, L"Show depth map\tCtrl+Alt+D");
+        AppendMenuW(m, MF_STRING | (g.cfg.swapEyes ? MF_CHECKED : 0), ID_SWAP, L"Swap eyes\tCtrl+Alt+S");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        HMENU models = CreatePopupMenu();
+        const std::wstring cur = Lower(g.cfg.depthModel);
+        for (size_t i = 0; i < sizeof(kModels) / sizeof(kModels[0]); ++i)
+        {
+            const ModelInfo& mi = kModels[i];
+            const bool have = FileExists(ModelPath(mi)) || (i == kV2Small);
+            std::wstring text = mi.label;
+            if (!have) text += L"  (not downloaded)";
+            AppendMenuW(models, MF_STRING | (cur == mi.key ? MF_CHECKED : 0) | (have ? 0 : MF_GRAYED),
+                        ID_MODEL_FIRST + (UINT)i, text.c_str());
+        }
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)models, L"Depth model");
+        HMENU rates = CreatePopupMenu();
+        for (size_t i = 0; i < sizeof(kRates) / sizeof(kRates[0]); ++i)
+        {
+            const std::wstring text = kRates[i] == 0 ? std::wstring(L"Every frame") : std::to_wstring(kRates[i]) + L" a second";
+            AppendMenuW(rates, MF_STRING | (g.cfg.depthMaxRate == kRates[i] ? MF_CHECKED : 0), ID_RATE_FIRST + (UINT)i, text.c_str());
+        }
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)rates, L"Depth updates");
+        HMENU outs = CreatePopupMenu();
+        const bool wantDirect = g.cfg.output == L"direct";
+        AppendMenuW(outs, MF_STRING | (wantDirect ? MF_CHECKED : 0), ID_OUT_DIRECT, L"Built-in (no Stereo Loom needed)");
+        AppendMenuW(outs, MF_STRING | (wantDirect ? 0 : MF_CHECKED), ID_OUT_LOOM, L"Stereo Loom");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)outs, L"3D output");
+        if (g.active)
+            AppendMenuW(m, MF_STRING | (g.sbs ? MF_CHECKED : 0), ID_SBS, L"This window shows side-by-side 3D (game or video)");
+        else
+            AppendMenuW(m, MF_STRING | (g.sbsNext ? MF_CHECKED : 0), ID_SBS, L"The next window I start is side-by-side 3D (game or video)");
+        AppendMenuW(m, MF_STRING | (g.cfg.keyboardHook ? MF_CHECKED : 0), ID_KBHOOK,
+                    L"Hotkeys work in every game (turn off for strict anti-cheat)");
+        AppendMenuW(m, MF_STRING | (g.cfg.gameDepth ? MF_CHECKED : 0), ID_GAME_DEPTH,
+                    g.gameDepth.Live() ? L"Use the game's depth (in use)" : L"Use the game's depth (ReShade add-on)");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, ID_SETTINGS, L"Open settings file");
+        AppendMenuW(m, MF_STRING, ID_RELOAD, L"Reload settings");
+        AppendMenuW(m, MF_STRING, ID_LOG, L"Open log");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, ID_QUIT, L"Quit StereoForge\tCtrl+Alt+Q");
+
+        POINT pt;
+        GetCursorPos(&pt);
+        SetForegroundWindow(g.hwnd);   // so the menu closes when you click elsewhere
+        TrackPopupMenu(m, TPM_RIGHTBUTTON, pt.x, pt.y, 0, g.hwnd, nullptr);
+        PostMessageW(g.hwnd, WM_NULL, 0, 0);
+        DestroyMenu(m);
+    }
+
+    void Command(UINT id)
+    {
+        switch (id)
+        {
+        case ID_START:
+            if (HWND h = FindGameWindow()) Start3D(h);
+            else Notify(L"No window titled \"" + g.cfg.windowTitle + L"\" found. Click on the game and press Ctrl+Alt+3.");
+            break;
+        case ID_START_DELAYED:
+            g.delayedStart = GetTickCount() + 5000;
+            Notify(L"Switch to the game now: 3D starts on it in 5 seconds.");
+            break;
+        case ID_STOP:        g.userStopped = g.target; Stop3D(L"3D off"); break;
+        case ID_SHOW_DEPTH:  g.showDepth = !g.showDepth; break;
+        case ID_SWAP:        g.cfg.swapEyes = !g.cfg.swapEyes; SaveSettings(); break;
+        case ID_SETTINGS:    ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g.cfgPath + L"\"").c_str(), nullptr, SW_SHOWNORMAL); break;
+        case ID_RELOAD:      ReloadSettings(); break;
+        case ID_SLIDERS:     ShowSliders(); break;
+        case ID_KBHOOK:
+            g.cfg.keyboardHook = !g.cfg.keyboardHook;
+            SaveSettings();
+            SetKeyboardHook(g.cfg.keyboardHook);
+            Notify(g.cfg.keyboardHook ? L"Hotkeys now work in every game." :
+                                        L"Keyboard hook off. Some games block StereoForge's hotkeys; the tray menu always works.");
+            break;
+        case ID_SBS:
+            if (!g.active)
+            {
+                g.sbsNext = !g.sbsNext;
+                if (g.sbsNext) Notify(L"The next window you start 3D on is treated as side-by-side 3D.\nFor a video: make it fullscreen, then start 3D on it.");
+                break;
+            }
+            if (IsNotAGame(g.target) || g.sbsSession)
+            {
+                // Browsers and video players: just for now. Their titles change
+                // with every video, so there's nothing worth remembering.
+                g.sbs = !g.sbs;
+                g.sbsSession = g.sbs;
+            }
+            else
+            {
+                const std::wstring key = TitleKey(g.target);
+                if (g.sbs)
+                {
+                    // Take out every entry that matches this game.
+                    std::wstring kept, list = g.cfg.sbsGames + L";";
+                    size_t pos = 0, end;
+                    while ((end = list.find(L';', pos)) != std::wstring::npos)
+                    {
+                        std::wstring k = list.substr(pos, end - pos);
+                        while (!k.empty() && k.front() == L' ') k.erase(0, 1);
+                        while (!k.empty() && k.back() == L' ') k.pop_back();
+                        if (!k.empty() && Lower(WindowTitle(g.target)).find(Lower(k)) == std::wstring::npos)
+                            kept += (kept.empty() ? L"" : L";") + k;
+                        pos = end + 1;
+                    }
+                    g.cfg.sbsGames = kept;
+                }
+                else if (!key.empty())
+                    g.cfg.sbsGames += (g.cfg.sbsGames.empty() ? L"" : L";") + key;
+                SaveSettings();
+                g.sbs = IsSbsGame(g.cfg.sbsGames, g.target);
+            }
+            Log(g.sbs ? "Input: side-by-side 3D from the window" : "Input: 2D, StereoForge makes the 3D");
+            Notify(g.sbs ? L"Showing this window's side-by-side 3D on the Odyssey." : L"Back to StereoForge's 2D-to-3D.");
+            break;
+        case ID_GAME_DEPTH:  g.cfg.gameDepth = !g.cfg.gameDepth; SaveSettings(); break;
+        case ID_OUT_DIRECT:
+        case ID_OUT_LOOM:
+        {
+            const std::wstring want = id == ID_OUT_DIRECT ? L"direct" : L"stereoloom";
+            if (want != g.cfg.output)
+            {
+                g.cfg.output = want;
+                SaveSettings();
+                if (g.active) { HWND t = g.target; Stop3D(nullptr); Start3D(t); }
+            }
+            break;
+        }
+        default:
+            if (id >= ID_MODEL_FIRST && id < ID_MODEL_FIRST + sizeof(kModels) / sizeof(kModels[0]))
+                SwitchModel(kModels[id - ID_MODEL_FIRST].key);
+            else if (id >= ID_RATE_FIRST && id < ID_RATE_FIRST + sizeof(kRates) / sizeof(kRates[0]))
+            {
+                g.cfg.depthMaxRate = kRates[id - ID_RATE_FIRST];
+                SaveSettings();
+            }
+            break;
+        case ID_LOG:         ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g.logPath + L"\"").c_str(), nullptr, SW_SHOWNORMAL); break;
+        case ID_QUIT:        g.running = false; break;
+        }
+    }
+
+    void Hotkey(int id)
+    {
+        switch (id)
+        {
+        case HK_TOGGLE:      ToggleFromForeground(); break;
+        case HK_DEPTH_UP:    g.cfg.strength = std::min(0.05f, g.cfg.strength + 0.001f); SaveSettings(); break;
+        case HK_DEPTH_DOWN:  g.cfg.strength = std::max(0.0f, g.cfg.strength - 0.001f); SaveSettings(); break;
+        case HK_POP_MORE:    g.cfg.convergence = std::max(0.0f, g.cfg.convergence - 0.03f); SaveSettings(); break;
+        case HK_POP_LESS:    g.cfg.convergence = std::min(1.0f, g.cfg.convergence + 0.03f); SaveSettings(); break;
+        case HK_SWAP:        g.cfg.swapEyes = !g.cfg.swapEyes; SaveSettings(); break;
+        case HK_SHOW_DEPTH:  g.showDepth = !g.showDepth; break;
+        case HK_QUIT:        g.running = false; break;
+        case HK_SLIDERS:     ShowSliders(); break;
+        case HK_GAME_NEAR:   g.cfg.gameDepthScale = std::max(0.001f, g.cfg.gameDepthScale / 1.25f); SaveSettings(); break;
+        case HK_GAME_FAR:    g.cfg.gameDepthScale = std::min(10.0f, g.cfg.gameDepthScale * 1.25f); SaveSettings(); break;
+        }
+    }
+
+    LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+    {
+        static UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+        if (msg == taskbarCreated && g.trayAdded)
+        {
+            g.nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+            Shell_NotifyIconW(NIM_ADD, &g.nid);   // Explorer restarted
+            return 0;
+        }
+        switch (msg)
+        {
+        case WM_HOTKEY:
+            Hotkey((int)wp);
+            return 0;
+        case WM_TRAY:
+            if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_CONTEXTMENU || LOWORD(lp) == WM_LBUTTONUP) ShowMenu();
+            return 0;
+        case WM_COMMAND:
+            Command(LOWORD(wp));
+            return 0;
+        case WM_CLOSE:
+        case WM_ENDSESSION:
+            g.running = false;
+            return 0;
+        }
+        return DefWindowProcW(h, msg, wp, lp);
+    }
+
+    struct HK { int id; UINT mods; UINT vk; const char* name; };
+    const HK kKeys[] = {
+            { HK_TOGGLE,     MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, '3',      "Ctrl+Alt+3" },
+            { HK_DEPTH_UP,   MOD_CONTROL | MOD_ALT,                VK_UP,    "Ctrl+Alt+Up" },
+            { HK_DEPTH_DOWN, MOD_CONTROL | MOD_ALT,                VK_DOWN,  "Ctrl+Alt+Down" },
+            { HK_POP_MORE,   MOD_CONTROL | MOD_ALT,                VK_RIGHT, "Ctrl+Alt+Right" },
+            { HK_POP_LESS,   MOD_CONTROL | MOD_ALT,                VK_LEFT,  "Ctrl+Alt+Left" },
+            { HK_SWAP,       MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'S',      "Ctrl+Alt+S" },
+            { HK_SHOW_DEPTH, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'D',      "Ctrl+Alt+D" },
+            { HK_QUIT,       MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'Q',      "Ctrl+Alt+Q" },
+            { HK_GAME_NEAR,  MOD_CONTROL | MOD_ALT,                VK_PRIOR, "Ctrl+Alt+PgUp" },
+            { HK_GAME_FAR,   MOD_CONTROL | MOD_ALT,                VK_NEXT,  "Ctrl+Alt+PgDn" },
+            { HK_SLIDERS,    MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'A',      "Ctrl+Alt+A" },
+    };
+
+    // Some games (DOOM: The Dark Ages among them) switch off other programs'
+    // hotkeys while they have focus. A low-level keyboard hook still sees the
+    // keys, so it catches StereoForge's combinations first and hands them on;
+    // the normal hotkeys stay as a backup in case Windows drops the hook.
+    HHOOK g_kbHook = nullptr;
+    bool g_keyDown[256] = {};
+
+    LRESULT CALLBACK KeyboardHook(int code, WPARAM wp, LPARAM lp)
+    {
+        if (code == HC_ACTION)
+        {
+            const auto* k = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
+            const UINT vk = k->vkCode & 0xFF;
+            const bool down = wp == WM_KEYDOWN || wp == WM_SYSKEYDOWN;
+            const bool up = wp == WM_KEYUP || wp == WM_SYSKEYUP;
+            const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+            if ((down || up) && ctrl && alt && !(k->flags & LLKHF_INJECTED))
+                for (const HK& h : kKeys)
+                    if (h.vk == vk)
+                    {
+                        if (down)
+                        {
+                            const bool repeat = g_keyDown[vk];
+                            g_keyDown[vk] = true;
+                            if (!(repeat && (h.mods & MOD_NOREPEAT)))
+                                PostMessageW(g.hwnd, WM_HOTKEY, (WPARAM)h.id, 0);
+                        }
+                        else g_keyDown[vk] = false;
+                        return 1;   // handled: the game doesn't see it, and the hotkey doesn't fire twice
+                    }
+            if (up) g_keyDown[vk] = false;
+        }
+        return CallNextHookEx(g_kbHook, code, wp, lp);
+    }
+
+    void SetKeyboardHook(bool on)
+    {
+        if (on && !g_kbHook)
+        {
+            g_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHook, GetModuleHandleW(nullptr), 0);
+            if (g_kbHook) Log("Keyboard hook on: hotkeys work in games that block them");
+            else Log("Keyboard hook unavailable (%lu): hotkeys may not work in some games", GetLastError());
+        }
+        else if (!on && g_kbHook)
+        {
+            UnhookWindowsHookEx(g_kbHook);
+            g_kbHook = nullptr;
+            Log("Keyboard hook off: only standard hotkeys (some games block them; the tray menu always works)");
+        }
+        else if (!on) Log("Keyboard hook off: only standard hotkeys");
+    }
+
+    void RegisterHotkeys()
+    {
+        for (const HK& k : kKeys)
+            if (!RegisterHotKey(g.hwnd, k.id, k.mods, k.vk))
+                Log("Hotkey %s is taken by another program", k.name);
+        SetKeyboardHook(g.cfg.keyboardHook);
+    }
+
+    void BringToFront(HWND h)
+    {
+        HWND fg = GetForegroundWindow();
+        if (fg == h) return;
+        if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+        const DWORD me = GetCurrentThreadId();
+        const DWORD them = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+        if (them && them != me) AttachThreadInput(me, them, TRUE);
+        BringWindowToTop(h);
+        SetForegroundWindow(h);
+        if (them && them != me) AttachThreadInput(me, them, FALSE);
+        Log("Output: put %s in front of the other windows%s", Narrow(WindowTitle(h)).c_str(),
+            GetForegroundWindow() == h ? "" : " (Windows refused: click on the game once)");
+    }
+
+    // Is a real, visible window lying over a good part of the game? (Our own
+    // windows, cloaked ones and click-through overlays don't count.)
+    HWND g_coveredBy = nullptr;
+    bool GameCovered(HWND target, const RECT& game)
+    {
+        g_coveredBy = nullptr;
+        const LONG gameArea = (game.right - game.left) * (game.bottom - game.top);
+        if (gameArea <= 0) return false;
+        HWND top = target;
+        while (GetAncestor(top, GA_ROOT) != top) top = GetAncestor(top, GA_ROOT);
+        for (HWND w = GetWindow(top, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
+        {
+            if (w == g.hwnd || w == g.anchor || w == g.sr.Window() || w == g.sliders.Window()) continue;
+            if (!IsWindowVisible(w) || IsIconic(w)) continue;
+            BOOL cloaked = FALSE;
+            DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+            if (cloaked) continue;
+            const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+            if ((ex & WS_EX_TRANSPARENT) && (ex & WS_EX_LAYERED)) continue;   // click-through overlays (FPS counters etc.)
+            RECT r{}, o{};
+            if (FAILED(DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)))) GetWindowRect(w, &r);
+            if (!IntersectRect(&o, &r, &game)) continue;
+            const LONG area = (o.right - o.left) * (o.bottom - o.top);
+            if (area * 20 > gameArea) { g_coveredBy = w; return true; }   // more than 5% of the game hidden
+        }
+        return false;
+    }
+
+    // The built-in weave, redone at every screen refresh (not only when the game
+    // makes a new frame), so the 3D follows your eyes smoothly, as Stereo Loom does.
+    void PresentDirect()
+    {
+        if (!g.active || !g.direct || !g.directFrame) return;
+        // Only while the game is in front: the 3D window sits on top of
+        // everything, so it steps aside (and the lens goes 2D) when you
+        // switch to something else.
+        HWND fg = GetForegroundWindow();
+        RECT area{};
+        // "In front" also counts any other window of the game's own program
+        // (some games, DOOM: The Dark Ages among them, move the focus to
+        // another of their windows when you click) and the 3D window itself.
+        DWORD fgPid = 0, gamePid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &fgPid);
+        GetWindowThreadProcessId(g.target, &gamePid);
+        bool front = fg == g.target || fg == g.hwnd || (fg && fg == g.sliders.Window()) ||
+                     (fg && fg == g.sr.Window()) || (fgPid && fgPid == gamePid);
+        // Windows' own stand-in while the focus changes hands ("ForegroundStaging",
+        // which some fullscreen games leave in front for good after a click), or
+        // no window at all: nothing really changed, so keep things as they were.
+        if (!front)
+        {
+            wchar_t cls[64] = L"";
+            if (fg) GetClassNameW(fg, cls, 64);
+            if (!fg || wcscmp(cls, L"ForegroundStaging") == 0) front = g.wasFront;
+            // Some games hand the focus to odd system windows (the task switcher
+            // host, for one) and leave it there while you keep playing. What
+            // matters is whether anything is really drawn over the game, so
+            // check that instead.
+            else if (!IsIconic(g.target) && ClientScreenRect(g.target, area) && !GameCovered(g.target, area)) front = true;
+        }
+        g.wasFront = front;
+        if (front && ClientScreenRect(g.target, area) && !IsIconic(g.target))
+        {
+            LARGE_INTEGER t0, t1, qf;
+            QueryPerformanceFrequency(&qf);
+            QueryPerformanceCounter(&t0);
+            const bool shown = g.sr.Present(area, g.renderer.Output(), g.renderer.OutputSrv(), g.renderer.EyeWidth() * 2, g.renderer.EyeHeight());
+            g.vsyncOwed = !shown;
+            QueryPerformanceCounter(&t1);
+            g.msShow += 1000.0 * double(t1.QuadPart - t0.QuadPart) / double(qf.QuadPart);
+            ++g.weaves;
+            if (shown)
+            {
+                if (!g.directShown) Log("Output: weaving %u x %u per eye", g.renderer.EyeWidth(), g.renderer.EyeHeight());
+                g.directShown = true;
+            }
+        }
+        else
+        {
+            g.vsyncOwed = true;
+            if (g.directShown)
+            {
+                wchar_t cls[96] = L"";
+                if (fg) GetClassNameW(fg, cls, 96);
+                Log("Output: 3D steps aside, %s is in front (class %s)",
+                    fg ? Narrow(WindowTitle(fg)).c_str() : "nothing", Narrow(cls).c_str());
+                if (g_coveredBy)
+                {
+                    wchar_t cc[96] = L"";
+                    GetClassNameW(g_coveredBy, cc, 96);
+                    Log("  covered by: %s (class %s)", Narrow(WindowTitle(g_coveredBy)).c_str(), Narrow(cc).c_str());
+                }
+                g.sr.Hide();
+                g.directShown = false;
+            }
+        }
+    }
+
+    void Tick()
+    {
+        if (g.capture.Closed() || !IsWindow(g.target))
+        {
+            Stop3D(L"The game window closed. 3D off.");
+            return;
+        }
+
+        if (g.depth.Failed() && !g.warnedDepthFail)
+        {
+            g.warnedDepthFail = true;
+            Notify(L"The depth model failed to load, so the picture stays 2D. See the log (tray menu).", true);
+        }
+
+        ID3D11Texture2D* tex = nullptr;
+        UINT cw = 0, ch = 0;
+        if (!g.capture.AcquireLatest(&tex, cw, ch)) return;
+
+        // Use only the window's inside: the capture includes the title bar and
+        // frame, but Stereo Loom draws over the inside. (A fullscreen game's
+        // inside is the whole frame.)
+        UINT cx = 0, cy = 0, cwid = cw, chgt = ch;
+        RECT ext{}, inside{};
+        if (SUCCEEDED(DwmGetWindowAttribute(g.target, DWMWA_EXTENDED_FRAME_BOUNDS, &ext, sizeof(ext))) &&
+            ClientScreenRect(g.target, inside))
+        {
+            const long ox = inside.left - ext.left, oy = inside.top - ext.top;
+            const long iw = inside.right - inside.left, ih = inside.bottom - inside.top;
+            if (ox >= 0 && oy >= 0 && iw > 16 && ih > 16 && ox + iw <= (long)cw && oy + ih <= (long)ch)
+            {
+                cx = (UINT)ox; cy = (UINT)oy; cwid = (UINT)iw; chgt = (UINT)ih;
+            }
+        }
+        ID3D11ShaderResourceView* game = (g.cfg.gameDepth && !g.sbs) ? g.gameDepth.Poll(g.renderer.Device(), g.target) : nullptr;
+        if (!g.gameDepthNotified && (game || g.gameDepth.Failed()))
+        {
+            g.gameDepthNotified = true;
+            if (game) Notify(L"Using the game's own depth (exact 3D, no AI).");
+            else Notify(L"The ReShade add-on is running but the depth sharing didn't work, so AI depth is used. See ReShade.log.", true);
+        }
+        g.cfg.halfWidthEyes = g.direct;
+        LARGE_INTEGER t0, t1, qf;
+        QueryPerformanceFrequency(&qf);
+        QueryPerformanceCounter(&t0);
+        const bool ok = g.renderer.ProcessFrame(tex, cx, cy, cwid, chgt, g.depth, g.cfg, g.showDepth, game, g.sbs);
+        QueryPerformanceCounter(&t1);
+        g.msRender += 1000.0 * double(t1.QuadPart - t0.QuadPart) / double(qf.QuadPart);
+        tex->Release();
+        g.capture.ReleaseFrame();
+
+        if (!ok) return;
+        if (g.direct)
+        {
+            g.directFrame = true;   // a new picture: shown at the next screen refresh
+            if (!g.sr.FrameWaitable()) PresentDirect();   // first one makes the swap chain
+        }
+        else if (g.renderer.SharedHandle() != g.published)
+        {
+            // Stereo Loom places a new sender's picture over the window that was
+            // last in front (Windows 11 hides the details it would use to find
+            // the sender itself). So the first send waits until the game has
+            // been in front for a moment: then the 3D fills the game's screen.
+            if (!g.published)
+            {
+                const DWORD t = GetTickCount();
+                if ((int)(g.publishNotBefore - t) > 0) return;
+                if (GetForegroundWindow() != g.target)
+                {
+                    g.fgSince = 0;
+                    if (!g.waitNotified)
+                    {
+                        g.waitNotified = true;
+                        Notify(L"Click on the window (or Alt+Tab to it) and the 3D will start.");
+                    }
+                    return;
+                }
+                if (!g.fgSince) g.fgSince = t;
+                if (t - g.fgSince < 400) return;
+            }
+            if (g.katanga.Publish(g.renderer.SharedHandle()))
+            {
+                g.published = g.renderer.SharedHandle();
+                Log("Output: sending %u x %u per eye to Stereo Loom (Katanga)", g.renderer.EyeWidth(), g.renderer.EyeHeight());
+            }
+            else
+            {
+                Log("Output: could not create the Katanga mapping (error %lu)", GetLastError());
+            }
+        }
+
+        ++g.frames;
+        const DWORD now = GetTickCount();
+        if (!g.direct && now - g.anchorTick >= 250)   // keep the anchor on the window as it moves
+        {
+            g.anchorTick = now;
+            ShowAnchor(g.target);
+        }
+        if (now - g.fpsTick >= 2000)
+        {
+            const float secs = (float)(now - g.fpsTick) / 1000.0f;
+            const unsigned results = g.depth.Results();
+            g.fps = g.frames / secs;
+            const float depthRate = (results - g.depthCount) / secs;
+            g.depthCount = results;
+            const double perRender = g.frames ? g.msRender / g.frames : 0, perShow = g.weaves ? g.msShow / g.weaves : 0;
+            const float weaveRate = g.weaves / secs;
+            g.msRender = g.msShow = 0;
+            g.weaves = 0;
+            g.frames = 0;
+            g.fpsTick = now;
+            Log("  per frame: StereoForge %.1f ms; weave + show %.1f ms, %.0f times/s", perRender, perShow, weaveRate);
+            if (g.sbs) Log("%.0f fps, the game's own side-by-side 3D", g.fps);
+            else if (g.gameDepth.Live()) Log("%.0f fps, game depth", g.fps);
+            else Log("%.0f fps, depth %.0f updates/s, depth model %.1f ms", g.fps, depthRate, g.depth.AverageMs());
+            UpdateTooltip();
+        }
+    }
+
+    void AutoAttach()
+    {
+        if (!g.cfg.autoStart) return;
+        const DWORD now = GetTickCount();
+        if (now - g.lastSearch < 1000) return;
+        g.lastSearch = now;
+        HWND h = FindGameWindow();
+        if (!h) { g.userStopped = nullptr; return; }
+        if (h == g.userStopped) return;
+        Start3D(h);
+    }
+}
+
+// If StereoForge crashes, say where in the log, so it can be fixed.
+static std::string ModuleOf(uintptr_t a)
+{
+    HMODULE mod = nullptr;
+    wchar_t name[MAX_PATH] = L"?";
+    char buf[MAX_PATH + 40];
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(a), &mod) && mod)
+    {
+        GetModuleFileNameW(mod, name, MAX_PATH);
+        std::wstring n(name);
+        const size_t slash = n.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) n = n.substr(slash + 1);
+        snprintf(buf, sizeof(buf), "%s+0x%llx", Narrow(n).c_str(), (unsigned long long)(a - (uintptr_t)mod));
+        return buf;
+    }
+    return {};
+}
+
+// If StereoForge crashes, say where in the log, so it can be fixed.
+static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep)
+{
+    const uintptr_t addr = (uintptr_t)ep->ExceptionRecord->ExceptionAddress;
+    std::string where = ModuleOf(addr);
+    Log("CRASH: exception 0x%08lX at %p %s, thread %lu", ep->ExceptionRecord->ExceptionCode, (void*)addr,
+        where.empty() ? "(not in any module)" : where.c_str(), GetCurrentThreadId());
+    if (ep->ExceptionRecord->NumberParameters >= 2)
+        Log("CRASH: %s address %p", ep->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
+            (void*)ep->ExceptionRecord->ExceptionInformation[1]);
+    // The real chain of calls that led here, unwound frame by frame.
+    CONTEXT c = *ep->ContextRecord;
+    for (int frame = 0; frame < 40 && c.Rip; ++frame)
+    {
+        Log("CRASH:   call[%d] %s", frame, ModuleOf((uintptr_t)c.Rip).c_str());
+        DWORD64 base = 0;
+        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Rip, &base, nullptr);
+        if (!fn)
+        {
+            // A leaf function: the return address is on top of the stack.
+            if (!c.Rsp) break;
+            c.Rip = *reinterpret_cast<DWORD64*>(c.Rsp);
+            c.Rsp += 8;
+            continue;
+        }
+        PVOID handlerData = nullptr;
+        DWORD64 establisher = 0;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, fn, &c, &handlerData, &establisher, nullptr);
+    }
+    // And what else is the window's thread doing: which StereoForge code is anywhere on the stack.
+    const uintptr_t* sp = reinterpret_cast<const uintptr_t*>(ep->ContextRecord->Rsp);
+    HMODULE self = GetModuleHandleW(nullptr);
+    int found = 0;
+    for (int i = 0; i < 4096 && found < 12; ++i)
+    {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!VirtualQuery(sp + i, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) break;
+        HMODULE mod = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(sp[i]), &mod) && mod == self)
+        { Log("CRASH:   StereoForge stack[%d] %s", i, ModuleOf(sp[i]).c_str()); ++found; }
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
+{
+    SetUnhandledExceptionFilter(CrashFilter);
+    HANDLE single = CreateMutexW(nullptr, TRUE, L"StereoForge.SingleInstance");
+    if (GetLastError() == ERROR_ALREADY_EXISTS)
+    {
+        MessageBoxW(nullptr, L"StereoForge is already running (look for its icon in the tray).", L"StereoForge", MB_ICONINFORMATION);
+        return 0;
+    }
+
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    CaptureGlobalInit();
+
+    g.dir = ExeDir();
+    g.cfgPath = g.dir + L"\\StereoForge.ini";
+    g.logPath = g.dir + L"\\StereoForge.log";
+    g.shaderPath = g.dir + L"\\shaders\\stereo.hlsl";
+    LogInit(g.logPath);
+    Log("StereoForge starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+
+    if (!g.cfg.Load(g.cfgPath)) Log("No settings file yet; using defaults");
+    g.cfg.Save(g.cfgPath);   // write it out with comments, so it is easy to edit
+
+    // A hidden window: it receives the hotkeys and the tray icon's clicks.
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = inst;
+    wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+    wc.lpszClassName = L"StereoForgeHidden";
+    RegisterClassExW(&wc);
+    g.hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"StereoForge", WS_POPUP,
+                             0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+
+    g.nid.cbSize = sizeof(g.nid);
+    g.nid.hWnd = g.hwnd;
+    g.nid.uID = 1;
+    g.nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g.nid.uCallbackMessage = WM_TRAY;
+    // StereoForge's own icon, at the tray's size for this screen.
+    g.nid.hIcon = static_cast<HICON>(LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                                GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+    if (!g.nid.hIcon) g.nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    wcsncpy_s(g.nid.szTip, L"StereoForge", _TRUNCATE);
+    g.trayAdded = Shell_NotifyIconW(NIM_ADD, &g.nid) != FALSE;
+
+    RegisterHotkeys();
+
+    if (!g.renderer.Init(g.cfg.gpuIndex))
+    {
+        MessageBoxW(nullptr, L"Couldn't start Direct3D 11 on your graphics card. See StereoForge.log.", L"StereoForge", MB_ICONERROR);
+        return 1;
+    }
+    if (!g.renderer.LoadShaders(g.shaderPath))
+    {
+        MessageBoxW(nullptr, (L"The shaders didn't compile:\n\n" + Widen(g.renderer.ShaderError())).c_str(), L"StereoForge", MB_ICONERROR);
+        return 1;
+    }
+
+    {
+        std::string err;
+        if (!DepthEngine::LoadOrt(err)) Log("Depth: %s", err.c_str());
+    }
+    if (StartDepth())
+        Notify(L"Running on " + g.renderer.AdapterName() + L" with " + g.modelLabel +
+               L".\nStart the game; 3D starts by itself, or press Ctrl+Alt+3 on the game.");
+    UpdateTooltip();
+
+    while (g.running)
+    {
+        HANDLE waits[2];
+        DWORD n = 0, vsyncIndex = MAXDWORD;
+        if (g.active && g.capture.FrameEvent()) waits[n++] = g.capture.FrameEvent();
+        if (g.active && g.direct && g.directFrame && g.sr.FrameWaitable() && !g.vsyncOwed) { vsyncIndex = n; waits[n++] = g.sr.FrameWaitable(); }
+        const DWORD r = MsgWaitForMultipleObjectsEx(n, n ? waits : nullptr, g.active ? 50 : 500, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        bool refresh = vsyncIndex != MAXDWORD && r == WAIT_OBJECT_0 + vsyncIndex;
+
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
+        {
+            if (msg.message == WM_QUIT) g.running = false;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (!g.running) break;
+
+        if (g.active)
+        {
+            Tick();
+            // Weave once per screen refresh: when the swap chain says it's ready.
+            if (g.direct && g.directFrame && g.sr.FrameWaitable() &&
+                (refresh || g.vsyncOwed || WaitForSingleObject(g.sr.FrameWaitable(), 0) == WAIT_OBJECT_0))
+                PresentDirect();
+        }
+        else AutoAttach();
+
+        if (g.delayedStart && (LONG)(GetTickCount() - g.delayedStart) >= 0)
+        {
+            g.delayedStart = 0;
+            HWND fg = GetForegroundWindow();
+            if (fg && fg != g.hwnd && fg != g.sliders.Window())
+            {
+                if (g.active) Stop3D(nullptr);
+                Start3D(fg);
+            }
+            else Notify(L"No game window was in front. Try again and switch to the game within 5 seconds.");
+        }
+    }
+
+    Log("Quitting");
+    Stop3D(nullptr);
+    g.sr.Shutdown();
+    if (g_kbHook) UnhookWindowsHookEx(g_kbHook);
+    g.depth.Stop();
+    if (g.trayAdded) Shell_NotifyIconW(NIM_DELETE, &g.nid);
+    if (g.anchor) DestroyWindow(g.anchor);
+    DestroyWindow(g.hwnd);
+    if (single) CloseHandle(single);
+    return 0;
+}

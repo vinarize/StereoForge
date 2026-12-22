@@ -1,0 +1,85 @@
+// Monocular depth estimation (Depth Anything V2) with ONNX Runtime on DirectML,
+// in a thread of its own so the 3D picture never waits for it.
+#pragma once
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+struct DepthResult
+{
+    int w = 0, h = 0;                 // depth map size
+    std::vector<float> depth;         // 0 = far .. 1 = near, steadied over time
+    int gw = 0, gh = 0;               // the picture the depth was made from (edge guide)
+    std::vector<uint8_t> guide;       // RGBA8, tightly packed
+    double ms = 0.0;                  // model run time
+};
+
+enum class DepthNorm { ImageNet, Half, Unit };   // (x - mean) / std: ImageNet's, 0.5 / 0.5, or plain 0..1
+enum class DepthOutput { Disparity, Depth };       // bigger = nearer (most models), or distance (YOLO26: metres)
+
+class DepthEngine
+{
+public:
+    ~DepthEngine() { Stop(); }
+
+    // Loads ONNX Runtime and DirectML from the exe's folder. Done once, at
+    // start-up, before Leia's 3D runtime: that one brings its own copies of
+    // the Visual C++ runtime, which ONNX Runtime can't load against.
+    static bool LoadOrt(std::string& error);
+
+    bool Start(const std::wstring& modelPath, int dmlDeviceIndex,
+               DepthNorm norm = DepthNorm::ImageNet, DepthOutput output = DepthOutput::Disparity);
+    void Stop();
+
+    bool Ready()  const { return m_ready.load(); }
+    bool Failed() const { return m_failed.load(); }
+    bool Busy()   const { return m_busy.load(); }
+
+    void SetTuning(float curve, float temporal) { m_curve = curve; m_temporal = temporal; }
+    void ResetHistory() { m_reset = true; }
+
+    // A small RGBA8 picture to work on (rows `pitch` bytes apart). If the engine is
+    // busy it is queued, replacing any queued picture that hasn't started.
+    bool Submit(const uint8_t* rgba, size_t pitch, int w, int h);
+    // The newest result, once.
+    bool Take(DepthResult& out);
+
+    double AverageMs() const { return m_avgMs.load(); }
+    // A model that only takes one size says so once loaded (0: any size).
+    bool FixedSize(int& w, int& h) const { w = m_fixedW.load(); h = m_fixedH.load(); return w > 0 && h > 0; }
+    unsigned Results() const { return m_results.load(); }   // depth maps made so far
+
+private:
+    void Run();
+    void PostProcess(const float* raw, int w, int h, std::vector<float>& out);
+
+    std::wstring m_model;
+    int m_device = 0;
+    DepthNorm m_norm = DepthNorm::ImageNet;
+    DepthOutput m_output = DepthOutput::Disparity;
+
+    std::thread m_thread;
+    std::mutex m_mu;
+    std::condition_variable m_cv;
+    std::atomic<bool> m_ready{ false }, m_failed{ false }, m_busy{ false }, m_quit{ false }, m_reset{ false };
+    std::atomic<float> m_curve{ 1.0f }, m_temporal{ 0.35f };
+    std::atomic<double> m_avgMs{ 0.0 };
+    std::atomic<unsigned> m_results{ 0 };
+    std::atomic<int> m_fixedW{ 0 }, m_fixedH{ 0 };
+
+    std::vector<uint8_t> m_job;
+    int m_jw = 0, m_jh = 0;
+    bool m_hasJob = false;
+
+    DepthResult m_result;
+    bool m_hasResult = false;
+
+    // post-processing state (worker thread only)
+    std::vector<float> m_prev, m_sample;
+    float m_lo = 0.0f, m_hi = 1.0f;
+    bool m_haveRange = false;
+};
