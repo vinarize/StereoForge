@@ -140,21 +140,23 @@ It won't for games with anti-cheat.
 
 ## Comfort and image quality
 
-- **Dominant eye** (tray menu, **right** by default): your dominant eye sees the game's own picture, untouched, and the
+- **Dominant eye** (tray menu, **left** by default): your dominant eye sees the game's own picture, untouched, and the
   other eye takes all of the 3D shift. Fewer warped edges for the eye you rely on most. (To find it:
   point at something far away with both eyes open, then shut one eye; if your finger stays on it,
   the open eye is dominant.)
 - **The other eye's quality** with a dominant eye: the sliders' **Dominant eye: the other eye's share** splits the
   3D between the eyes (`dominance`: 1 = all to the other eye, 0.75 = a quarter stays with the dominant eye,
-  so the other eye is cleaner). The eye carrying more of the shift gets more search steps and edge
+  so the other eye is cleaner; 0.8 by default). The eye carrying more of the shift gets more search steps and edge
   refinement automatically.
 - **Cleaner other eye** (tray menu > Quality / speed preset): one click sets 80% of the 3D on the other eye,
   stronger sharpening and more search steps, without changing the model.
 - The shifted eye uses depth at its full resolution, and both eyes average the game pixels each output
   pixel covers (each eye is half the screen's width on the Odyssey), so fine detail doesn't shimmer.
+- **Show only the shifted eye** (tray menu > Dominant eye): both eyes show the shifted eye, flat, so you can
+  judge it while moving the sliders.
 - **Gap filling** (`gap_fill`, on by default): the gaps that open up behind objects are filled from the
   background's own texture instead of stretching the object's edge across them.
-- **Sharpen the shifted eye** (`shift_sharpen`, 25% by default): undoes the slight softness of resampling.
+- **Sharpen the shifted eye** (`shift_sharpen`, 40% by default): undoes the slight softness of resampling.
 - **Edge fade** (sliders, `edge_fade`): a "floating window" that fades each eye's outer edge, so
   things popping out at the sides aren't cut off by a border behind them.
 - **HUD depth** (sliders, `hud_depth`): puts the flat HUD a little in front of the screen instead of at it.

@@ -57,7 +57,7 @@ namespace
         ID_PROF_AUTO_FIRST = 1000,  // + index into g.profMenu
         ID_PROF_DEL_FIRST = 1100,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
-        ID_SBS_TAB = 1210,
+        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -1051,6 +1051,9 @@ namespace
         AppendMenuW(dom, MF_STRING | (g.cfg.dominantEye == 0 ? MF_CHECKED : 0), ID_DOM_FIRST + 0, L"None: both eyes share the 3D");
         AppendMenuW(dom, MF_STRING | (g.cfg.dominantEye == 1 ? MF_CHECKED : 0), ID_DOM_FIRST + 1, L"Left: left eye sees the game untouched");
         AppendMenuW(dom, MF_STRING | (g.cfg.dominantEye == 2 ? MF_CHECKED : 0), ID_DOM_FIRST + 2, L"Right: right eye sees the game untouched");
+        AppendMenuW(dom, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(dom, MF_STRING | (g.renderer.PreviewShifted() ? MF_CHECKED : 0), ID_PREVIEW_SHIFTED,
+                    L"Show only the shifted eye (flat, for tuning)");
         AppendMenuW(m, MF_POPUP, (UINT_PTR)dom, L"Dominant eye");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         HMENU models = CreatePopupMenu();
@@ -1280,6 +1283,13 @@ namespace
             {
                 g.cfg.dominantEye = (int)(id - ID_DOM_FIRST);
                 SaveSettings();
+            }
+            else if (id == ID_PREVIEW_SHIFTED)
+            {
+                g.renderer.SetPreviewShifted(!g.renderer.PreviewShifted());
+                Notify(g.renderer.PreviewShifted()
+                    ? L"Showing only the shifted eye, flat in both eyes: judge its quality while you move the sliders. Same item to go back to 3D."
+                    : L"Back to 3D.");
             }
             else if (id == ID_SBS_TAB)
             {
@@ -1901,7 +1911,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogInit(g.logPath);
     g_crashLog = CreateFileW(g.logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Log("StereoForge v34 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v35 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

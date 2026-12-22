@@ -70,7 +70,12 @@ private:
     ComPtr<ID3D11VertexShader> m_vs;
     ComPtr<ID3D11PixelShader>  m_psDown, m_psUp, m_psStereo, m_psGame, m_psCopySbs;
     bool m_gameLive = false;
-    float m_eyeScale = 1.0f;   // the eye being drawn: its share of the 3D shift (dominant eye)
+    float m_eyeScale = 1.0f;
+    bool  m_previewShifted = false;   // both halves show the shifted eye (flat), for tuning
+public:
+    void SetPreviewShifted(bool on) { m_previewShifted = on; }
+    bool PreviewShifted() const { return m_previewShifted; }
+private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     bool m_havePrevGame = false;
     ComPtr<ID3D11Texture2D> m_depthPrev;
     ComPtr<ID3D11ShaderResourceView> m_depthPrevSrv;

@@ -575,6 +575,9 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     {
         float sign = eye == 0 ? 1.0f : -1.0f;   // +1: left eye
         if (cfg.swapEyes) sign = -sign;
+        // Tuning preview: both halves show the eye that carries the shift
+        // (the one opposite the dominant eye; the right without one), flat.
+        if (m_previewShifted) sign = cfg.dominantEye == 2 ? 1.0f : -1.0f;
         // Dominant eye: it sees the game's own picture and the other eye
         // takes all of the 3D shift (the same depth in total).
         const bool leftView = sign > 0.0f;

@@ -179,6 +179,31 @@ float3 Fetch(float2 p, float2 foot)
     return acc / (nx * ny);
 }
 
+// Fetch for the shifted eye: the same averaging, but samples that land on a
+// different surface than the one this pixel sees (across an object's edge)
+// count less, so the object's colour doesn't fringe onto the background or
+// the other way round.
+float3 FetchSurface(float2 p, float2 foot, float nRef)
+{
+    float sw, sh;
+    srcColor.GetDimensions(sw, sh);
+    int nx = foot.x * sw > 1.25 ? 2 : 1;
+    int ny = foot.y * sh > 1.25 ? 2 : 1;
+    float3 acc = 0.0;
+    float wsum = 0.0;
+    [unroll] for (int y = 0; y < 2; y++)
+        [unroll] for (int x = 0; x < 2; x++)
+            if (x < nx && y < ny)
+            {
+                float2 o = (float2((x + 0.5) / nx, (y + 0.5) / ny) - 0.5) * foot;
+                float nTap = depthTex.SampleLevel(pointClamp, p + o, 0);
+                float w = 0.05 + saturate(1.0 - abs(nTap - nRef) * 8.0);
+                acc += srcColor.SampleLevel(linClamp, p + o, 0).rgb * w;
+                wsum += w;
+            }
+    return acc / wsum;
+}
+
 float4 PSStereo(VSOut i) : SV_Target
 {
     float2 uv = i.uv;
@@ -233,8 +258,8 @@ float4 PSStereo(VSOut i) : SV_Target
             // Refinement between the last miss and the hit: sub-pixel accurate
             // edges. An eye carrying more than its half of the shift (the
             // other eye of a dominant one) gets twice as many.
-            int refine = eyeScale > 1.01 ? 4 : 2;
-            [unroll] for (int r = 0; r < 4; r++)
+            int refine = eyeScale > 1.01 ? 6 : 2;
+            [unroll] for (int r = 0; r < 6; r++)
             {
                 if (r < refine)
                 {
@@ -253,7 +278,7 @@ float4 PSStereo(VSOut i) : SV_Target
     }
 
     float2 suv = float2(uv.x - eyeSign * dHit, uv.y);
-    float3 col = Fetch(suv, foot);
+    float3 col = FetchSurface(suv, foot, dHit / max(s, 1e-6) + convergence);
 
     // Gaps behind objects. Where the eye looks past an object at background
     // the flat picture never showed, the search lands on the steep "wall"

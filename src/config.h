@@ -28,7 +28,7 @@ struct Config
     float depthCurve  = 1.0f;     // >1 pushes more of the scene back, <1 brings it forward
     float temporal    = 0.35f;    // 0..0.9 depth smoothing between frames (less flicker, more lag)
     float edgeSigma   = 0.08f;    // how strongly depth edges snap to colour edges (smaller = sharper)
-    int   steps       = 32;       // parallax search steps (quality vs speed)
+    int   steps       = 48;       // parallax search steps (quality vs speed)
     int   depthMaxRate = 0;       // most depth updates a second (0 = every frame); lower leaves more GPU for the game
     float renderScale = 1.0f;     // per-eye resolution relative to the game (0.5 = half)
     bool  swapEyes    = false;
@@ -73,14 +73,14 @@ struct Config
     // 0: both eyes share the 3D shift; 1 / 2: the left / right eye is
     // dominant and sees the game's picture untouched, the other eye gets
     // all of the shift (fewer warped edges where it matters most).
-    int   dominantEye = 2;     // right by default (about two in three people are right-eye dominant)
+    int   dominantEye = 1;     // left by default
     float edgeFade = 0.0f;     // "floating window" at the outer edges, fraction of the width (0 = off, 0.03 = 3%)
     float hudDepth = 0.0f;     // flat HUD's place: 0 = at the screen, up to 0.5 in front (negative: behind)
     float ghostReduce = 0.0f;  // 0..1: softer blacks and highlights, less ghosting between the eyes
     bool  sbsTab = false;      // side-by-side pass-through input is top-and-bottom instead
-    float dominance = 1.0f;    // with a dominant eye: the other eye's share of the 3D shift (1 = all, 0.5 = even)
+    float dominance = 0.8f;    // with a dominant eye: the other eye's share of the 3D shift (1 = all, 0.5 = even)
     float gapFill = 1.0f;      // 0..1: gaps behind objects filled from the background instead of smeared
-    float shiftSharpen = 0.25f;  // 0..1: light sharpening of the shifted eye(s)
+    float shiftSharpen = 0.4f;   // 0..1: light sharpening of the shifted eye(s)
 
     // Built-in output: how many refreshes ahead the eye tracking predicts.
     // 1 = snappiest, 2 = Leia's usual, 3 = smoothest on slow frame rates.

@@ -559,7 +559,14 @@ void DepthEngine::PostProcess(const float* raw, int w, int h, std::vector<float>
         diff /= (double)std::max<size_t>(count, 1);
         if (diff < 0.15)
         {
-            for (size_t i = 0; i < n; ++i) out[i] = m_prev[i] * t + out[i] * (1.0f - t);
+            // Edge-aware: where a pixel's depth really changed (the edge of
+            // something moving) the new depth goes straight through, so
+            // edges don't trail behind motion; small wobbles are smoothed.
+            for (size_t i = 0; i < n; ++i)
+            {
+                const float keep = t * std::clamp(1.0f - std::fabs(out[i] - m_prev[i]) * 4.0f, 0.0f, 1.0f);
+                out[i] = m_prev[i] * keep + out[i] * (1.0f - keep);
+            }
         }
         else
         {
