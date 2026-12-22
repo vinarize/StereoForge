@@ -607,6 +607,7 @@ namespace
         DepthNorm norm;
         DepthOutput output;
         int square;               // square input size (0: keeps the picture's shape; -1: the v3_size setting)
+        int fixedW = 0, fixedH = 0;   // a model made for one input size (known in advance, for the warm-up)
     };
     const ModelInfo kModels[] = {
         { L"v3",      L"da3_mono_large_fp16.onnx",           L"Depth Anything 3 Large (best)", DepthNorm::ImageNet, DepthOutput::Disparity, -1  },
@@ -617,6 +618,10 @@ namespace
         { L"v2",      L"depth_anything_v2_small_fp16.onnx",  L"Depth Anything V2 Small",       DepthNorm::ImageNet, DepthOutput::Disparity, 0   },
         { L"yolo26s", L"yolo26s_depth.onnx",                 L"YOLO26s depth",                 DepthNorm::Unit,     DepthOutput::Depth,     768 },
         { L"yolo26n", L"yolo26n_depth.onnx",                 L"YOLO26n depth (fastest)",       DepthNorm::Unit,     DepthOutput::Depth,     768 },
+        // ZipDepth (University of Bologna, MIT): tiny and fast, distilled from
+        // Depth Anything V2 Large, with sharp edges. Made for one size each.
+        { L"zipdepth",   L"zipdepth_672x384.onnx",           L"ZipDepth (fast, sharp edges)",  DepthNorm::Unit,     DepthOutput::Disparity, 0, 672, 384 },
+        { L"zipdepthhd", L"zipdepth_1024x576.onnx",          L"ZipDepth HD",                   DepthNorm::Unit,     DepthOutput::Disparity, 0, 1024, 576 },
     };
     const size_t kV2Small = 5;   // the fallback
 
@@ -642,10 +647,13 @@ namespace
         DepthOutput output = DepthOutput::Disparity;
         g.cfg.squareSize = 0;
 
+        int warmW = 0, warmH = 0;
         if (const ModelInfo* m = FindModel(want))
         {
             if (FileExists(ModelPath(*m)))
             {
+                warmW = m->fixedW;
+                warmH = m->fixedH;
                 model = ModelPath(*m);
                 norm = m->norm;
                 output = m->output;
@@ -655,7 +663,7 @@ namespace
             }
             else if (want != L"v2")
             {
-                const bool yolo = want.rfind(L"yolo", 0) == 0;
+                const bool yolo = want.rfind(L"yolo", 0) == 0 || want.rfind(L"zipdepth", 0) == 0;
                 Notify(std::wstring(m->label) + L" isn't downloaded yet, so V2 Small is used.\n" +
                        (yolo ? L"Run export_models.bat to make it." : L"Run get_files.bat to get it."));
             }
@@ -696,7 +704,8 @@ namespace
         // the size a game on this screen will most likely need, so the 3D
         // doesn't stall for seconds when the game starts.
         int pw = g.cfg.squareSize, ph = g.cfg.squareSize;
-        if (pw <= 0)
+        if (warmW > 0) { pw = warmW; ph = warmH; }
+        else if (pw <= 0)
         {
             const int sw = std::max(1, GetSystemMetrics(SM_CXSCREEN)), sh = std::max(1, GetSystemMetrics(SM_CYSCREEN));
             auto r14 = [](float v) { return std::max(14, (int)std::lround(v / 14.0f) * 14); };
@@ -1857,7 +1866,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogInit(g.logPath);
     g_crashLog = CreateFileW(g.logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Log("StereoForge v29 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v30 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

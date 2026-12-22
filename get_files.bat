@@ -8,9 +8,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0get_files.ps1"
 if errorlevel 1 goto :fail
 
 echo.
-echo === Step 2 of 2: YOLO26 depth models (made with Python) ===
-if exist "models\yolo26n_depth.onnx" if exist "models\yolo26s_depth.onnx" (
-    echo YOLO26 depth models already in place
+echo === Step 2 of 2: YOLO26 and ZipDepth models (made with Python) ===
+if exist "models\yolo26n_depth.onnx" if exist "models\yolo26s_depth.onnx" if exist "models\zipdepth_672x384.onnx" if exist "models\zipdepth_1024x576.onnx" (
+    echo YOLO26 and ZipDepth models already in place
     goto :done
 )
 py -3.12 --version >nul 2>&1
@@ -19,7 +19,7 @@ if errorlevel 1 (
     goto :done
 )
 echo Installing the conversion tools - Ultralytics and ONNX...
-py -3.12 -m pip install --upgrade ultralytics onnx onnxslim
+py -3.12 -m pip install --upgrade ultralytics onnx onnxslim onnxscript onnxsim
 if errorlevel 1 goto :fail
 py -3.12 "%~dp0export_models.py"
 if errorlevel 1 goto :fail

@@ -2,6 +2,11 @@
 
   yolo26n_depth.onnx         Ultralytics YOLO26n depth (AGPL-3.0), 768 x 768
   yolo26s_depth.onnx         Ultralytics YOLO26s depth (AGPL-3.0), 768 x 768
+  zipdepth_672x384.onnx      ZipDepth (MIT, University of Bologna), 672 x 384
+  zipdepth_1024x576.onnx     ZipDepth HD, 1024 x 576
+
+(The StereoForge release zip already has the ZipDepth models; this makes them
+again if they're missing.)
 
 Run export_models.bat (it installs what this needs first). Safe to run again:
 models that are already there are skipped.
@@ -34,7 +39,36 @@ def yolo(size):
     print(f"Saved {dst}")
 
 
-for name, job in (("YOLO26n depth", lambda: yolo("n")), ("YOLO26s depth", lambda: yolo("s"))):
+def zipdepth():
+    sizes = ((672, 384), (1024, 576))
+    todo = [(w, h) for w, h in sizes if not os.path.exists(os.path.join(MODELS, f"zipdepth_{w}x{h}.onnx"))]
+    if not todo:
+        print("ZipDepth models already there")
+        return
+    import subprocess
+    import urllib.request
+    import zipfile
+    print("\n=== ZipDepth ===")
+    src = os.path.join(WORK, "ZipDepth-main")
+    if not os.path.isdir(src):
+        zip_path = os.path.join(WORK, "zipdepth.zip")
+        urllib.request.urlretrieve("https://github.com/fabiotosi92/ZipDepth/archive/refs/heads/main.zip", zip_path)
+        with zipfile.ZipFile(zip_path) as z:
+            z.extractall(WORK)
+    for w, h in todo:
+        dst = os.path.join(MODELS, f"zipdepth_{w}x{h}.onnx")
+        # Fixed sizes: the model's global pooling is baked in for one picture size.
+        subprocess.check_call([sys.executable, os.path.join(src, "scripts", "export.py"),
+                               "--ckpt", os.path.join(src, "checkpoints", "zipdepth_base.pth"),
+                               "--format", "onnx", "--width", str(w), "--height", str(h), "--output", dst])
+        for leftover in (dst.replace(".onnx", "_raw.onnx"), dst.replace(".onnx", "_raw.onnx.data")):
+            if os.path.exists(leftover):
+                os.remove(leftover)
+        print(f"Saved {dst}")
+    shutil.copy(os.path.join(src, "LICENSE"), os.path.join(MODELS, "ZipDepth_LICENSE.txt"))
+
+
+for name, job in (("YOLO26n depth", lambda: yolo("n")), ("YOLO26s depth", lambda: yolo("s")), ("ZipDepth", zipdepth)):
     try:
         job()
     except Exception:

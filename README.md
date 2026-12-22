@@ -9,7 +9,7 @@ game window --> StereoForge (AI depth + 3D views + eye-tracked weave, all on the
 
 - **Captures the game window directly on the GPU.** StereoForge never takes focus, so your
   controller, keyboard and mouse keep going to the game.
-- **AI depth (Depth Anything 3 or V2, or YOLO26 depth)** runs on the GPU through DirectML, in
+- **AI depth (Depth Anything 3 or V2, ZipDepth, or YOLO26 depth)** runs on the GPU through DirectML, in
   its own thread, so the picture never waits for it. The model is warmed up when StereoForge
   starts, so the first game doesn't stall.
 - **Or the game's own exact depth**, through the StereoForge ReShade add-on (DirectX 11, 12 and Vulkan).
@@ -207,6 +207,7 @@ StereoForge doesn't include any models; `get_files.bat` downloads them. Their li
 - Depth Anything 3 (Large, Base, Small) and Depth Anything V2 Small: Apache 2.0.
 - Depth Anything V2 Base and Large: CC BY-NC 4.0, non-commercial use only.
 - YOLO26 depth (made by `export_models.bat`): Ultralytics, AGPL-3.0.
+- ZipDepth (University of Bologna, ECCV 2026; included in the release zip, or made by `get_files.bat`): MIT.
 
 Also: ONNX Runtime and DirectML (MIT); Leia SR runtime (installed by the Odyssey 3D Hub, not
 included); ReShade (BSD 3-clause) for the add-on; Stereo Loom (MIT) by effcol and contributors,
