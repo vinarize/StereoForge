@@ -41,7 +41,8 @@ namespace
         float hudDepth;
         float ghost;
         float sbsTab;
-        float padding[2];
+        float gapFill;
+        float sharpen;
     };
     static_assert(sizeof(Params) == 240, "Params must match the shader's cbuffer");
 
@@ -363,8 +364,11 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     p.edgeSigma = cfg.edgeSigma;
     // Search steps: about one per 1.5 pixels of the largest possible shift
     // (the refinement after the hit gets sub-pixel accuracy), up to the setting.
-    const float shiftPx = cfg.strength * (1.0f + cfg.gunPop + std::max(cfg.hudDepth, 0.0f)) * (cfg.dominantEye ? 2.0f : 1.0f) * (float)m_eyeW;
-    p.steps = std::clamp((int)std::ceil(shiftPx / 1.5f), 8, std::max(8, cfg.steps));
+    // The eye being drawn may carry more than half of the shift (dominant
+    // eye): its search gets proportionally more steps, up to that many times the setting.
+    const float share = std::max(m_eyeScale, 1.0f);
+    const float shiftPx = cfg.strength * (1.0f + cfg.gunPop + std::max(cfg.hudDepth, 0.0f)) * share * (float)m_eyeW;
+    p.steps = std::clamp((int)std::ceil(shiftPx / 1.5f), 8, std::max(8, (int)std::lround(cfg.steps * share)));
     p.showDepth = showDepth ? 1 : 0;
     p.hasDepth = (m_haveDepth || m_gameLive) ? 1.0f : 0.0f;
     p.gameScale = cfg.gameDepthScale;
@@ -381,6 +385,8 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     p.hudDepth = cfg.hudDepth;
     p.ghost = cfg.ghostReduce;
     p.sbsTab = cfg.sbsTab ? 1.0f : 0.0f;
+    p.gapFill = cfg.gapFill;
+    p.sharpen = cfg.shiftSharpen;
     {
         const auto rects = cfg.FlatRectList();
         p.rectCount = (int)std::min<size_t>(rects.size(), 8);
@@ -569,7 +575,9 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         // Dominant eye: it sees the game's own picture and the other eye
         // takes all of the 3D shift (the same depth in total).
         const bool leftView = sign > 0.0f;
-        m_eyeScale = cfg.dominantEye == 0 ? 1.0f : ((cfg.dominantEye == 1) == leftView ? 0.0f : 2.0f);
+        // `dominance` is the other eye's share of the total shift: 1 = all of it, 0.5 = even.
+        m_eyeScale = cfg.dominantEye == 0 ? 1.0f
+                   : ((cfg.dominantEye == 1) == leftView ? 2.0f * (1.0f - cfg.dominance) : 2.0f * cfg.dominance);
         SetParams(m_lowW ? 1.0f / m_lowW : 0, m_lowH ? 1.0f / m_lowH : 0, 0, 0, sign, cfg, showDepth);
         ID3D11ShaderResourceView* srvs[2] = { m_srcSrgb.Get(), m_depthFullSrv.Get() };
         Draw(m_outRtv.Get(), (float)(eye * eyeW), 0, (float)eyeW, (float)eyeH, m_psStereo.Get(), srvs, 2);

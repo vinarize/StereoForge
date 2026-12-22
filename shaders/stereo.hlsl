@@ -28,7 +28,8 @@ cbuffer Params : register(b0)
     float  hudDepth;     // where flat HUD sits: 0 = at the screen, more = in front of it
     float  ghost;        // ghosting reduction 0..1: softer blacks and highlights, less bleed between the eyes
     float  sbsTab;       // pass-through input: 1 = top-and-bottom instead of side by side
-    float2 padding;
+    float  gapFill;      // 0..1: fill the gaps behind objects from the background side instead of smearing the edge
+    float  sharpen;      // 0..1: sharpen the shifted eye(s), against the slight blur of resampling
 };
 
 // Fades the outer edge of each eye's view (the left edge of the left eye's,
@@ -206,13 +207,19 @@ float4 PSStereo(VSOut i) : SV_Target
 
         if (found)
         {
-            // Two refinement steps between the last miss and the hit: sub-pixel accurate edges.
-            [unroll] for (int r = 0; r < 2; r++)
+            // Refinement between the last miss and the hit: sub-pixel accurate
+            // edges. An eye carrying more than its half of the shift (the
+            // other eye of a dominant one) gets twice as many.
+            int refine = eyeScale > 1.01 ? 4 : 2;
+            [unroll] for (int r = 0; r < 4; r++)
             {
-                float dm = lerp(dA, dB, fA / (fA - fB));
-                float fm = SurfaceShift(float2(uv.x - eyeSign * dm, uv.y)) - dm;
-                if (fm >= 0.0) { dB = dm; fB = fm; }
-                else           { dA = dm; fA = fm; }
+                if (r < refine)
+                {
+                    float dm = lerp(dA, dB, fA / (fA - fB));
+                    float fm = SurfaceShift(float2(uv.x - eyeSign * dm, uv.y)) - dm;
+                    if (fm >= 0.0) { dB = dm; fB = fm; }
+                    else           { dA = dm; fA = fm; }
+                }
             }
             dHit = lerp(dA, dB, fA / (fA - fB));
         }
@@ -223,7 +230,52 @@ float4 PSStereo(VSOut i) : SV_Target
     }
 
     float2 suv = float2(uv.x - eyeSign * dHit, uv.y);
-    return float4(Deghost(srcColor.SampleLevel(linClamp, suv, 0).rgb) * fade, 1.0);
+    float3 col = srcColor.SampleLevel(linClamp, suv, 0).rgb;
+
+    // Gaps behind objects. Where the eye looks past an object at background
+    // the flat picture never showed, the search lands on the steep "wall"
+    // between the object's depth and the background's, and would repeat the
+    // object's edge colours across the gap (a smear). Instead the gap takes
+    // background from just beyond the edge, mirrored, so it continues the
+    // background's own texture.
+    if (gapFill > 0.0)
+    {
+        float dw, dh;
+        depthTex.GetDimensions(dw, dh);
+        float e = 2.0 / dw;
+        float nL = depthTex.SampleLevel(linClamp, suv - float2(e, 0.0), 0);
+        float nR = depthTex.SampleLevel(linClamp, suv + float2(e, 0.0), 0);
+        float nBg = min(nL, nR);
+        float jump = max(nL, nR) - nBg;
+        float nHit = dHit / max(s, 1e-6) + convergence;   // the depth the search settled on
+        if (jump > 0.04)
+        {
+            float f = saturate((nHit - nBg) / jump);       // 0 = background, 1 = object
+            if (f > 0.15 && f < 0.85)                      // on the wall: inside a gap
+            {
+                float dir = nL < nR ? -1.0 : 1.0;          // toward the background
+                float gapW = s * jump;                     // the gap's width
+                float2 p = suv + float2(dir * (e + f * gapW), 0.0);
+                float np = depthTex.SampleLevel(linClamp, p, 0);
+                if (np < nBg + jump * 0.3)
+                    col = lerp(col, srcColor.SampleLevel(linClamp, p, 0).rgb, gapFill);
+            }
+        }
+    }
+
+    // A light sharpen against the softening of sub-pixel resampling.
+    if (sharpen > 0.0)
+    {
+        float sw, sh;
+        srcColor.GetDimensions(sw, sh);
+        float2 t = float2(1.0 / sw, 1.0 / sh);
+        float3 around = (srcColor.SampleLevel(linClamp, suv + float2(t.x, 0.0), 0).rgb +
+                         srcColor.SampleLevel(linClamp, suv - float2(t.x, 0.0), 0).rgb +
+                         srcColor.SampleLevel(linClamp, suv + float2(0.0, t.y), 0).rgb +
+                         srcColor.SampleLevel(linClamp, suv - float2(0.0, t.y), 0).rgb) * 0.25;
+        col = max(col + (col - around) * sharpen * 0.8, 0.0);
+    }
+    return float4(Deghost(col) * fade, 1.0);
 }
 
 // ---------------------------------------------------------------------------

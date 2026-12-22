@@ -9,10 +9,11 @@
 namespace
 {
     // Each slider runs 0..1000 and maps to a setting.
-    enum { kDepth, kPop, kGun, kSpread, kShimmer, kSmooth, kFlat, kScale, kRate, kSteps, kHud, kEdge, kGhost, kCount };
+    enum { kDepth, kPop, kGun, kSpread, kShimmer, kSmooth, kFlat, kScale, kRate, kSteps, kHud, kEdge, kGhost, kDom, kGap, kSharp, kCount };
     const wchar_t* kNames[kCount] = { L"3D depth", L"Pop-out", L"Close-up pop-out (gun, near objects)", L"Game depth: near / far", L"Game depth: shimmer smoothing", L"AI depth smoothing", L"AI depth: keep the bottom flat (subtitles)",
                                      L"Speed: eye resolution (set when you let go)", L"Speed: AI depth updates a second", L"Quality: search steps (cleaner outlines)",
-                                     L"HUD depth (in front of the screen)", L"Edge fade (floating window)", L"Ghosting reduction" };
+                                     L"HUD depth (in front of the screen)", L"Edge fade (floating window)", L"Ghosting reduction",
+                                     L"Dominant eye: the other eye's share of the 3D", L"Gap filling behind objects", L"Sharpen the shifted eye" };
     const int kResetId = 900;
     const int kRange = 1000;
 
@@ -66,6 +67,9 @@ namespace
     // Ghosting reduction: 0 .. 1.
     float GhostFrom(int p) { return (float)p / kRange; }
     int GhostTo(float v) { return (int)std::lround(v * kRange); }
+    // Dominance: 0.5 (even) .. 1 (all to the other eye).
+    float DomFrom(int p) { return 0.5f + 0.5f * p / kRange; }
+    int DomTo(float v) { return (int)std::lround((v - 0.5f) / 0.5f * kRange); }
 }
 
 void SliderPanel::Show(HINSTANCE inst, Config* cfg, std::function<void(bool)> onChange)
@@ -138,7 +142,8 @@ void SliderPanel::Refresh()
     const int pos[kCount] = { DepthTo(m_cfg->strength), PopTo(1.0f - m_cfg->convergence), GunTo(m_cfg->gunPop),
                               SpreadTo(m_cfg->gameDepthScale), ShimTo(m_cfg->gameDepthSmoothing), SmoothTo(m_cfg->temporal), FlatTo(m_cfg->flatBottom),
                               ScaleTo(m_cfg->renderScale), RateTo(m_cfg->depthMaxRate), StepsTo(m_cfg->steps),
-                              HudTo(m_cfg->hudDepth), EdgeTo(m_cfg->edgeFade), GhostTo(m_cfg->ghostReduce) };
+                              HudTo(m_cfg->hudDepth), EdgeTo(m_cfg->edgeFade), GhostTo(m_cfg->ghostReduce),
+                              DomTo(m_cfg->dominance), GhostTo(m_cfg->gapFill), GhostTo(m_cfg->shiftSharpen) };
     for (int i = 0; i < kCount; ++i)
         if (GetCapture() != m_track[i] && (int)SendMessageW(m_track[i], TBM_GETPOS, 0, 0) != pos[i])
             SendMessageW(m_track[i], TBM_SETPOS, TRUE, std::clamp(pos[i], 0, kRange));
@@ -180,6 +185,15 @@ void SliderPanel::UpdateLabels()
     if (m_cfg->ghostReduce <= 0.0f) wcscpy_s(t, L"off");
     else swprintf(t, 64, L"%.0f%%", m_cfg->ghostReduce * 100.0f);
     SetWindowTextW(m_value[kGhost], t);
+    if (m_cfg->dominantEye == 0) wcscpy_s(t, L"(no dominant eye set)");
+    else swprintf(t, 64, L"%.0f%% / %.0f%%", (1.0f - m_cfg->dominance) * 100.0f, m_cfg->dominance * 100.0f);
+    SetWindowTextW(m_value[kDom], t);
+    if (m_cfg->gapFill <= 0.0f) wcscpy_s(t, L"off (stretch)");
+    else swprintf(t, 64, L"%.0f%%", m_cfg->gapFill * 100.0f);
+    SetWindowTextW(m_value[kGap], t);
+    if (m_cfg->shiftSharpen <= 0.0f) wcscpy_s(t, L"off");
+    else swprintf(t, 64, L"%.0f%%", m_cfg->shiftSharpen * 100.0f);
+    SetWindowTextW(m_value[kSharp], t);
 }
 
 void SliderPanel::ReadSlider(int i, bool save)
@@ -202,6 +216,9 @@ void SliderPanel::ReadSlider(int i, bool save)
     case kHud:    m_cfg->hudDepth = HudFrom(p); break;
     case kEdge:   m_cfg->edgeFade = EdgeFrom(p); break;
     case kGhost:  m_cfg->ghostReduce = GhostFrom(p); break;
+    case kDom:    m_cfg->dominance = DomFrom(p); break;
+    case kGap:    m_cfg->gapFill = GhostFrom(p); break;
+    case kSharp:  m_cfg->shiftSharpen = GhostFrom(p); break;
     }
     UpdateLabels();
     if (m_onChange) m_onChange(save);
@@ -241,6 +258,9 @@ LRESULT CALLBACK SliderPanel::Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             self->m_cfg->hudDepth = d.hudDepth;
             self->m_cfg->edgeFade = d.edgeFade;
             self->m_cfg->ghostReduce = d.ghostReduce;
+            self->m_cfg->dominance = d.dominance;
+            self->m_cfg->gapFill = d.gapFill;
+            self->m_cfg->shiftSharpen = d.shiftSharpen;
             self->Refresh();
             if (self->m_onChange) self->m_onChange(true);
         }

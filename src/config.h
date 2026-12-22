@@ -78,6 +78,9 @@ struct Config
     float hudDepth = 0.0f;     // flat HUD's place: 0 = at the screen, up to 0.5 in front (negative: behind)
     float ghostReduce = 0.0f;  // 0..1: softer blacks and highlights, less ghosting between the eyes
     bool  sbsTab = false;      // side-by-side pass-through input is top-and-bottom instead
+    float dominance = 1.0f;    // with a dominant eye: the other eye's share of the 3D shift (1 = all, 0.5 = even)
+    float gapFill = 1.0f;      // 0..1: gaps behind objects filled from the background instead of smeared
+    float shiftSharpen = 0.25f;  // 0..1: light sharpening of the shifted eye(s)
 
     // Built-in output: how many refreshes ahead the eye tracking predicts.
     // 1 = snappiest, 2 = Leia's usual, 3 = smoothest on slow frame rates.

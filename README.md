@@ -144,6 +144,13 @@ It won't for games with anti-cheat.
   other eye takes all of the 3D shift. Fewer warped edges for the eye you rely on most. (To find it:
   point at something far away with both eyes open, then shut one eye; if your finger stays on it,
   the open eye is dominant.)
+- **The other eye's quality** with a dominant eye: the sliders' **Dominant eye: the other eye's share** splits the
+  3D between the eyes (`dominance`: 1 = all to the other eye, 0.75 = a quarter stays with the dominant eye,
+  so the other eye is cleaner). The eye carrying more of the shift gets more search steps and edge
+  refinement automatically.
+- **Gap filling** (`gap_fill`, on by default): the gaps that open up behind objects are filled from the
+  background's own texture instead of stretching the object's edge across them.
+- **Sharpen the shifted eye** (`shift_sharpen`, 25% by default): undoes the slight softness of resampling.
 - **Edge fade** (sliders, `edge_fade`): a "floating window" that fades each eye's outer edge, so
   things popping out at the sides aren't cut off by a border behind them.
 - **HUD depth** (sliders, `hud_depth`): puts the flat HUD a little in front of the screen instead of at it.
