@@ -148,6 +148,10 @@ It won't for games with anti-cheat.
   3D between the eyes (`dominance`: 1 = all to the other eye, 0.75 = a quarter stays with the dominant eye,
   so the other eye is cleaner). The eye carrying more of the shift gets more search steps and edge
   refinement automatically.
+- **Cleaner other eye** (tray menu > Quality / speed preset): one click sets 80% of the 3D on the other eye,
+  stronger sharpening and more search steps, without changing the model.
+- The shifted eye uses depth at its full resolution, and both eyes average the game pixels each output
+  pixel covers (each eye is half the screen's width on the Odyssey), so fine detail doesn't shimmer.
 - **Gap filling** (`gap_fill`, on by default): the gaps that open up behind objects are filled from the
   background's own texture instead of stretching the object's edge across them.
 - **Sharpen the shifted eye** (`shift_sharpen`, 25% by default): undoes the slight softness of resampling.

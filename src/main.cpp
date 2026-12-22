@@ -69,7 +69,7 @@ namespace
         { L"Bottom-right corner", { 0.75f, 0.80f, 0.25f, 0.20f } },
     };
     constexpr UINT kRectCount = sizeof(kRects) / sizeof(kRects[0]);
-    constexpr UINT kQuality = 0, kBalanced = 1, kPerformance = 2, kPresetCount = 3;
+    constexpr UINT kQuality = 0, kBalanced = 1, kPerformance = 2, kCleanerEye = 3, kPresetCount = 4;
 
     struct App
     {
@@ -784,6 +784,21 @@ namespace
         const Config old = g.cfg;
         auto have = [](const wchar_t* key) { const ModelInfo* m = FindModel(key); return m && FileExists(ModelPath(*m)); };
         const wchar_t* name = L"";
+        if (preset == (int)kCleanerEye)
+        {
+            // The eye opposite the dominant one, cleaner: a quarter-ish of the
+            // shift stays with the dominant eye, more sharpening, more search steps.
+            if (g.cfg.dominantEye == 0) g.cfg.dominantEye = 2;
+            g.cfg.dominance = 0.8f;
+            g.cfg.gapFill = 1.0f;
+            g.cfg.shiftSharpen = 0.4f;
+            g.cfg.steps = std::max(g.cfg.steps, 48);
+            SaveSettings();
+            SettingsChanged(old);
+            Notify(std::wstring(L"Cleaner other eye: 80% of the 3D on the ") + (g.cfg.dominantEye == 1 ? L"right" : L"left") +
+                   L" eye, sharpened" + (g.profile.empty() ? L"" : L"\n(saved for this game)"));
+            return;
+        }
         switch (preset)
         {
         case kQuality:
@@ -1061,6 +1076,8 @@ namespace
         AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kQuality, L"Quality (best depth, most GPU)");
         AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kBalanced, L"Balanced");
         AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kPerformance, L"Performance (most frame rate for the game)");
+        AppendMenuW(presets, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kCleanerEye, L"Cleaner other eye (keeps the model)");
         AppendMenuW(m, MF_POPUP, (UINT_PTR)presets, L"Quality / speed preset");
         HMENU boxes = CreatePopupMenu();
         for (UINT i = 0; i < kRectCount; ++i)
@@ -1884,7 +1901,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogInit(g.logPath);
     g_crashLog = CreateFileW(g.logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Log("StereoForge v33 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v34 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

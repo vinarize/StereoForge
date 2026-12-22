@@ -157,9 +157,32 @@ float SurfaceShift(float2 uv)   // per-eye shift of the surface seen at uv
     return strength * eyeScale * (n - convergence);
 }
 
+// The game's picture over the area one output pixel covers. With the
+// built-in output each eye is half the screen's width, so the picture is
+// squeezed about 2:1 sideways (and more with render_scale below 1); a single
+// linear sample would skip pixels and shimmer on fine detail. foot is the
+// output pixel's size in the picture (its UV step).
+float3 Fetch(float2 p, float2 foot)
+{
+    float sw, sh;
+    srcColor.GetDimensions(sw, sh);
+    int nx = foot.x * sw > 1.25 ? 2 : 1;
+    int ny = foot.y * sh > 1.25 ? 2 : 1;
+    float3 acc = 0.0;
+    [unroll] for (int y = 0; y < 2; y++)
+        [unroll] for (int x = 0; x < 2; x++)
+            if (x < nx && y < ny)
+            {
+                float2 o = (float2((x + 0.5) / nx, (y + 0.5) / ny) - 0.5) * foot;
+                acc += srcColor.SampleLevel(linClamp, p + o, 0).rgb;
+            }
+    return acc / (nx * ny);
+}
+
 float4 PSStereo(VSOut i) : SV_Target
 {
     float2 uv = i.uv;
+    float2 foot = float2(abs(ddx(uv.x)), abs(ddy(uv.y)));   // before any branch: one output pixel, in picture UV
 
     if (showDepth != 0)
     {
@@ -171,7 +194,7 @@ float4 PSStereo(VSOut i) : SV_Target
     float fade = EdgeMask(uv);
     // The dominant eye sees the game's own picture, untouched.
     if (hasDepth < 0.5 || strength <= 0.0 || eyeScale <= 0.0)
-        return float4(Deghost(srcColor.SampleLevel(linClamp, uv, 0).rgb) * fade, 1.0);
+        return float4(Deghost(Fetch(uv, foot)) * fade, 1.0);
 
     float s     = strength * eyeScale;              // this eye's share of the shift
     float dMax  = s * (1.0 + gunPop + nearPop + max(hudDepth, 0.0) - convergence);   // nearest possible shift (close-ups can come further out)
@@ -230,7 +253,7 @@ float4 PSStereo(VSOut i) : SV_Target
     }
 
     float2 suv = float2(uv.x - eyeSign * dHit, uv.y);
-    float3 col = srcColor.SampleLevel(linClamp, suv, 0).rgb;
+    float3 col = Fetch(suv, foot);
 
     // Gaps behind objects. Where the eye looks past an object at background
     // the flat picture never showed, the search lands on the steep "wall"
@@ -258,7 +281,7 @@ float4 PSStereo(VSOut i) : SV_Target
                 float2 p = suv + float2(dir * (e + f * gapW), 0.0);
                 float np = depthTex.SampleLevel(linClamp, p, 0);
                 if (np < nBg + jump * 0.3)
-                    col = lerp(col, srcColor.SampleLevel(linClamp, p, 0).rgb, gapFill);
+                    col = lerp(col, Fetch(p, foot), gapFill);
             }
         }
     }
@@ -266,13 +289,12 @@ float4 PSStereo(VSOut i) : SV_Target
     // A light sharpen against the softening of sub-pixel resampling.
     if (sharpen > 0.0)
     {
+        // At the output's own pixel size (what you see), not the game's.
         float sw, sh;
         srcColor.GetDimensions(sw, sh);
-        float2 t = float2(1.0 / sw, 1.0 / sh);
-        float3 around = (srcColor.SampleLevel(linClamp, suv + float2(t.x, 0.0), 0).rgb +
-                         srcColor.SampleLevel(linClamp, suv - float2(t.x, 0.0), 0).rgb +
-                         srcColor.SampleLevel(linClamp, suv + float2(0.0, t.y), 0).rgb +
-                         srcColor.SampleLevel(linClamp, suv - float2(0.0, t.y), 0).rgb) * 0.25;
+        float2 t = max(foot, float2(1.0 / sw, 1.0 / sh));
+        float3 around = (Fetch(suv + float2(t.x, 0.0), foot) + Fetch(suv - float2(t.x, 0.0), foot) +
+                         Fetch(suv + float2(0.0, t.y), foot) + Fetch(suv - float2(0.0, t.y), foot)) * 0.25;
         col = max(col + (col - around) * sharpen * 0.8, 0.0);
     }
     return float4(Deghost(col) * fade, 1.0);

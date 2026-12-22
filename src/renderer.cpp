@@ -265,8 +265,11 @@ bool Renderer::EnsureOutput(UINT eyeW, UINT eyeH)
         return false;
     }
 
-    m_fullW = std::max(1u, (eyeW + 1) / 2);
-    m_fullH = std::max(1u, (eyeH + 1) / 2);
+    // The refined depth map: the eye's full resolution, so occlusion edges
+    // in the shifted eye are as sharp as the picture (the dominant eye
+    // doesn't use it, so the extra work goes only where it helps).
+    m_fullW = std::max(1u, eyeW);
+    m_fullH = std::max(1u, eyeH);
     if (FAILED(MakeTexture(m_dev.Get(), m_fullW, m_fullH, DXGI_FORMAT_R16_FLOAT,
                            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, 0,
                            m_depthFull.GetAddressOf())) ||
