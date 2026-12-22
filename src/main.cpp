@@ -634,7 +634,7 @@ namespace
             name = L"Balanced";
             break;
         default:
-            g.cfg.depthModel = have(L"v3small") ? L"v3small" : have(L"yolo26n") ? L"yolo26n" : L"v2";
+            g.cfg.depthModel = have(L"yolo26n") ? L"yolo26n" : have(L"v3small") ? L"v3small" : L"v2";
             g.cfg.depthMaxRate = 30; g.cfg.renderScale = 0.75f; g.cfg.steps = 24;
             name = L"Performance";
             break;
@@ -1431,7 +1431,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogInit(g.logPath);
     g_crashLog = CreateFileW(g.logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Log("StereoForge v26 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v27 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

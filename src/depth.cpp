@@ -229,6 +229,8 @@ void DepthEngine::Run()
         int sessionW = 0, sessionH = 0;
         std::string inName, outName;
         bool inHalf = false;
+        bool inBytes = false;   // takes the picture as plain 0..255 bytes (the model normalises it itself)
+        bool nhwc = false;      // pixels interleaved (1 x H x W x 3) instead of planes (1 x 3 x H x W)
         auto makeSession = [&](int w, int h) {
             std::vector<std::pair<std::string, int64_t>> overrides = {
                 { "batch_size", 1 }, { "height", h }, { "width", w } };
@@ -252,23 +254,28 @@ void DepthEngine::Run()
                 const auto tinfo = session->GetInputTypeInfo(0);
                 const auto ts = tinfo.GetTensorTypeAndShapeInfo();
                 inHalf = ts.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16;
+                inBytes = ts.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8;
                 const std::vector<int64_t> shp = ts.GetShape();
+                nhwc = shp.size() == 4 && shp[3] == 3 && shp[1] != 3;
                 const std::vector<const char*> sym = ts.GetSymbolicDimensions();
                 Log("Depth: model ready in %.1f s (input '%s' %s, output '%s')",
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
-                    inName.c_str(), inHalf ? "16-bit" : "32-bit", outName.c_str());
+                    inName.c_str(), inBytes ? "8-bit" : inHalf ? "16-bit" : "32-bit", outName.c_str());
+                if (nhwc) Log("Depth: this model takes its pixels interleaved (height x width x 3)");
 
-                if (shp.size() == 4 && shp[2] > 0 && shp[3] > 0)
+                const int64_t fh = nhwc ? shp[1] : (shp.size() == 4 ? shp[2] : 0);
+                const int64_t fw = nhwc ? shp[2] : (shp.size() == 4 ? shp[3] : 0);
+                if (shp.size() == 4 && fh > 0 && fw > 0)
                 {
-                    m_fixedW = (int)shp[3];
-                    m_fixedH = (int)shp[2];
+                    m_fixedW = (int)fw;
+                    m_fixedH = (int)fh;
                     if (m_fixedW != w || m_fixedH != h)
                         Log("Depth: this model only takes %d x %d; switching to that", m_fixedW.load(), m_fixedH.load());
                 }
 
                 // Free sizes under other names: make the session again with them fixed.
                 bool added = false;
-                const int64_t want[4] = { 1, 3, h, w };
+                const int64_t want[4] = { 1, nhwc ? h : 3, nhwc ? w : h, nhwc ? 3 : w };
                 for (size_t i = 0; i < shp.size() && i < 4 && i < sym.size(); ++i)
                 {
                     if (shp[i] > 0 || !sym[i] || !*sym[i]) continue;
@@ -304,6 +311,7 @@ void DepthEngine::Run()
 
         std::vector<float> input, output;
         std::vector<uint16_t> inputHalf;
+        std::vector<uint8_t> bytes;
         std::vector<uint8_t> job;
         m_ready = true;
 
@@ -342,9 +350,33 @@ void DepthEngine::Run()
             const char* outNames[] = { outName.c_str() };
 
             const size_t plane = (size_t)w * h;
-            const int64_t shape[4] = { 1, 3, h, w };
+            const int64_t shape[4] = { 1, nhwc ? h : 3, nhwc ? w : h, nhwc ? 3 : w };
             Ort::Value in{ nullptr };
-            if (inHalf)
+            if (inBytes)
+            {
+                bytes.resize(plane * 3);
+                for (size_t i = 0; i < plane; ++i)
+                    for (int c = 0; c < 3; ++c)
+                        bytes[nhwc ? i * 3 + c : c * plane + i] = job[i * 4 + c];
+                in = Ort::Value::CreateTensor(mem, bytes.data(), bytes.size(), shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8);
+            }
+            else if (nhwc)
+            {
+                // Interleaved floats (16- or 32-bit), normalised as the model was trained.
+                if (inHalf) inputHalf.resize(plane * 3); else input.resize(plane * 3);
+                for (size_t i = 0; i < plane; ++i)
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        const uint8_t v = job[i * 4 + c];
+                        if (inHalf) inputHalf[i * 3 + c] = lutHalf[c][v]; else input[i * 3 + c] = lut[c][v];
+                    }
+                if (inHalf)
+                    in = Ort::Value::CreateTensor(mem, inputHalf.data(), inputHalf.size() * sizeof(uint16_t), shape, 4,
+                                                  ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16);
+                else
+                    in = Ort::Value::CreateTensor<float>(mem, input.data(), input.size(), shape, 4);
+            }
+            else if (inHalf)
             {
                 inputHalf.resize(plane * 3);
                 uint16_t* R = inputHalf.data();

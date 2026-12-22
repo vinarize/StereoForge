@@ -512,6 +512,10 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         ++m_frameNo;
     }
 
+    // The depth model stopped working: show the picture flat instead of
+    // freezing the last depth map over a scene it no longer matches.
+    if (depth.Failed() && !m_gameLive) m_haveDepth = false;
+
     // 2. A new depth map?
     DepthResult r;
     if (!m_gameLive && depth.Take(r) && r.w > 0 && r.h > 0 && r.gw > 0 && r.gh > 0)
