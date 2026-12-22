@@ -73,7 +73,7 @@ struct Config
     // 0: both eyes share the 3D shift; 1 / 2: the left / right eye is
     // dominant and sees the game's picture untouched, the other eye gets
     // all of the shift (fewer warped edges where it matters most).
-    int   dominantEye = 0;
+    int   dominantEye = 2;     // right by default (about two in three people are right-eye dominant)
     float edgeFade = 0.0f;     // "floating window" at the outer edges, fraction of the width (0 = off, 0.03 = 3%)
     float hudDepth = 0.0f;     // flat HUD's place: 0 = at the screen, up to 0.5 in front (negative: behind)
     float ghostReduce = 0.0f;  // 0..1: softer blacks and highlights, less ghosting between the eyes

@@ -140,7 +140,7 @@ It won't for games with anti-cheat.
 
 ## Comfort and image quality
 
-- **Dominant eye** (tray menu): your dominant eye sees the game's own picture, untouched, and the
+- **Dominant eye** (tray menu, **right** by default): your dominant eye sees the game's own picture, untouched, and the
   other eye takes all of the 3D shift. Fewer warped edges for the eye you rely on most. (To find it:
   point at something far away with both eyes open, then shut one eye; if your finger stays on it,
   the open eye is dominant.)
