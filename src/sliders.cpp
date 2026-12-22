@@ -9,8 +9,8 @@
 namespace
 {
     // Each slider runs 0..1000 and maps to a setting.
-    enum { kDepth, kPop, kGun, kSpread, kShimmer, kSmooth, kCount };
-    const wchar_t* kNames[kCount] = { L"3D depth", L"Pop-out", L"Gun pop-out (game depth)", L"Game depth: near / far", L"Game depth: shimmer smoothing", L"AI depth smoothing" };
+    enum { kDepth, kPop, kGun, kSpread, kShimmer, kSmooth, kFlat, kCount };
+    const wchar_t* kNames[kCount] = { L"3D depth", L"Pop-out", L"Close-up pop-out (gun, near objects)", L"Game depth: near / far", L"Game depth: shimmer smoothing", L"AI depth smoothing", L"AI depth: keep the bottom flat (subtitles)" };
     const int kResetId = 900;
     const int kRange = 1000;
 
@@ -32,6 +32,9 @@ namespace
     // AI smoothing: temporal 0 .. 0.9.
     float SmoothFrom(int p) { return 0.9f * p / kRange; }
     int SmoothTo(float v) { return (int)std::lround(v / 0.9f * kRange); }
+    // Flat band at the bottom: 0 .. 30% of the height.
+    float FlatFrom(int p) { return 0.3f * p / kRange; }
+    int FlatTo(float v) { return (int)std::lround(v / 0.3f * kRange); }
 }
 
 void SliderPanel::Show(HINSTANCE inst, Config* cfg, std::function<void(bool)> onChange)
@@ -69,7 +72,7 @@ void SliderPanel::Create(HINSTANCE inst)
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     const int w = r.right - r.left, h = r.bottom - r.top;
-    m_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, L"StereoForge 3D",
+    m_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, L"StereoForge 3D sliders",
                              WS_CAPTION | WS_SYSMENU, work.right - w - S(24), work.bottom - h - S(24), w, h,
                              nullptr, nullptr, inst, this);
     if (!m_hwnd) return;
@@ -102,7 +105,7 @@ void SliderPanel::Refresh()
 {
     if (!m_hwnd || !m_cfg) return;
     const int pos[kCount] = { DepthTo(m_cfg->strength), PopTo(1.0f - m_cfg->convergence), GunTo(m_cfg->gunPop),
-                              SpreadTo(m_cfg->gameDepthScale), ShimTo(m_cfg->gameDepthSmoothing), SmoothTo(m_cfg->temporal) };
+                              SpreadTo(m_cfg->gameDepthScale), ShimTo(m_cfg->gameDepthSmoothing), SmoothTo(m_cfg->temporal), FlatTo(m_cfg->flatBottom) };
     for (int i = 0; i < kCount; ++i)
         if (GetCapture() != m_track[i] && (int)SendMessageW(m_track[i], TBM_GETPOS, 0, 0) != pos[i])
             SendMessageW(m_track[i], TBM_SETPOS, TRUE, std::clamp(pos[i], 0, kRange));
@@ -124,6 +127,9 @@ void SliderPanel::UpdateLabels()
     SetWindowTextW(m_value[kShimmer], t);
     swprintf(t, 64, L"%.2f", m_cfg->temporal);
     SetWindowTextW(m_value[kSmooth], t);
+    if (m_cfg->flatBottom <= 0.0f) wcscpy_s(t, L"off");
+    else swprintf(t, 64, L"bottom %.0f%%", m_cfg->flatBottom * 100.0f);
+    SetWindowTextW(m_value[kFlat], t);
 }
 
 void SliderPanel::ReadSlider(int i, bool save)
@@ -137,6 +143,7 @@ void SliderPanel::ReadSlider(int i, bool save)
     case kGun:    m_cfg->gunPop = GunFrom(p); break;
     case kShimmer: m_cfg->gameDepthSmoothing = ShimFrom(p); break;
     case kSmooth: m_cfg->temporal = SmoothFrom(p); break;
+    case kFlat:   m_cfg->flatBottom = FlatFrom(p); break;
     }
     UpdateLabels();
     if (m_onChange) m_onChange(save);
@@ -169,6 +176,7 @@ LRESULT CALLBACK SliderPanel::Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             self->m_cfg->temporal = d.temporal;
             self->m_cfg->gameDepthSmoothing = d.gameDepthSmoothing;
             self->m_cfg->gunPop = d.gunPop;
+            self->m_cfg->flatBottom = d.flatBottom;
             self->Refresh();
             if (self->m_onChange) self->m_onChange(true);
         }

@@ -20,6 +20,8 @@ public:
     const std::string& ShaderError() const { return m_shaderError; }
 
     ID3D11Device* Device() const { return m_dev.Get(); }
+    // The graphics driver reset or the card went away (the device must be made again).
+    bool DeviceLost() const { return m_dev && m_dev->GetDeviceRemovedReason() != S_OK; }
     int AdapterIndex() const { return m_adapterIndex; }
     const std::wstring& AdapterName() const { return m_adapterName; }
 

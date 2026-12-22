@@ -40,7 +40,10 @@ public:
     bool Busy()   const { return m_busy.load(); }
 
     void SetTuning(float curve, float temporal) { m_curve = curve; m_temporal = temporal; }
-    void ResetHistory() { m_reset = true; }
+    void ResetHistory();   // start the depth afresh (and drop a result not yet taken)
+    // Runs the model once on a blank picture of this size, so the slow first
+    // run (DirectML compiling the network) is over before a game starts.
+    void Prewarm(int w, int h);
 
     // A small RGBA8 picture to work on (rows `pitch` bytes apart). If the engine is
     // busy it is queued, replacing any queued picture that hasn't started.
@@ -74,6 +77,7 @@ private:
     std::vector<uint8_t> m_job;
     int m_jw = 0, m_jh = 0;
     bool m_hasJob = false;
+    bool m_jobWarm = false;   // the queued picture is only a warm-up
 
     DepthResult m_result;
     bool m_hasResult = false;

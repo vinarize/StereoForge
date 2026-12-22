@@ -67,7 +67,10 @@ void LogInit(const std::wstring& path)
 {
     std::lock_guard<std::mutex> lk(g_logMu);
     if (g_log) fclose(g_log);
-    g_log = _wfopen(path.c_str(), L"w");
+    // Start the file afresh, then append (so lines written straight to the
+    // file in a crash are never written over).
+    if (FILE* f = _wfopen(path.c_str(), L"w")) fclose(f);
+    g_log = _wfopen(path.c_str(), L"a");
 }
 
 void Log(const char* fmt, ...)
@@ -88,64 +91,106 @@ void Log(const char* fmt, ...)
     if (g_log) { fputs(line, g_log); fflush(g_log); }
 }
 
-bool Config::Load(const std::wstring& path)
+bool Config::Set(const std::wstring& key, const std::wstring& val)
 {
-    FILE* f = _wfopen(path.c_str(), L"rb");
-    if (!f) return false;
-    std::string text;
-    char buf[4096];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
-    fclose(f);
-    if (text.size() >= 3 && (unsigned char)text[0] == 0xEF) text.erase(0, 3);   // UTF-8 BOM
-
-    const std::wstring all = Widen(text);
-    size_t pos = 0;
-    while (pos <= all.size())
+    if      (key == L"window_title") windowTitle = val;
+    else if (key == L"auto_start")   autoStart   = ToBool(val);
+    else if (key == L"depth_model")  depthModel  = val;
+    else if (key == L"model")        // older settings files
     {
-        size_t end = all.find(L'\n', pos);
-        if (end == std::wstring::npos) end = all.size();
-        std::wstring line = Trim(all.substr(pos, end - pos));
-        pos = end + 1;
-        if (line.empty() || line[0] == L'#' || line[0] == L';' || line[0] == L'[') continue;
-        const size_t eq = line.find(L'=');
-        if (eq == std::wstring::npos) continue;
-        const std::wstring key = Lower(Trim(line.substr(0, eq)));
-        const std::wstring val = Trim(line.substr(eq + 1));
-
-        if      (key == L"window_title") windowTitle = val;
-        else if (key == L"auto_start")   autoStart   = ToBool(val);
-        else if (key == L"depth_model")  depthModel  = val;
-        else if (key == L"model")        // older settings files
-        {
-            const std::wstring l = Lower(val);
-            if (l.find(L"depth_anything_v2_small") == std::wstring::npos) depthModel = val;   // their own model
-        }
-        else if (key == L"v3_size")      v3Size      = ToInt(val, v3Size);
-        else if (key == L"depth_square") depthSquare = ToInt(val, depthSquare);
-        else if (key == L"depth_norm")   depthNorm   = Lower(val);
-        else if (key == L"depth_output") depthOutput = Lower(val);
-        else if (key == L"depth_width")  depthWidth  = ToInt(val, depthWidth);
-        else if (key == L"strength")     strength    = ToFloat(val, strength);
-        else if (key == L"convergence")  convergence = ToFloat(val, convergence);
-        else if (key == L"depth_curve")  depthCurve  = ToFloat(val, depthCurve);
-        else if (key == L"temporal")     temporal    = ToFloat(val, temporal);
-        else if (key == L"edge_sigma")   edgeSigma   = ToFloat(val, edgeSigma);
-        else if (key == L"steps")        steps       = ToInt(val, steps);
-        else if (key == L"depth_max_rate") depthMaxRate = ToInt(val, depthMaxRate);
-        else if (key == L"render_scale") renderScale = ToFloat(val, renderScale);
-        else if (key == L"swap_eyes")    swapEyes    = ToBool(val);
-        else if (key == L"sbs_games")    sbsGames    = val;
-        else if (key == L"game_depth")   gameDepth   = ToBool(val);
-        else if (key == L"keyboard_hook") keyboardHook = ToBool(val);
-        else if (key == L"game_depth_scale") gameDepthScale = ToFloat(val, gameDepthScale);
-        else if (key == L"game_depth_smoothing") gameDepthSmoothing = ToFloat(val, gameDepthSmoothing);
-        else if (key == L"gun_pop") gunPop = ToFloat(val, gunPop);
-        else if (key == L"gun_range") gunRange = ToFloat(val, gunRange);
-        else if (key == L"output")       output      = (Lower(val) == L"stereoloom" || Lower(val) == L"stereo_loom") ? L"stereoloom" : L"direct";
-        else if (key == L"gpu_index")    gpuIndex    = ToInt(val, gpuIndex);
+        const std::wstring l = Lower(val);
+        if (l.find(L"depth_anything_v2_small") == std::wstring::npos) depthModel = val;   // their own model
     }
+    else if (key == L"v3_size")      v3Size      = ToInt(val, v3Size);
+    else if (key == L"depth_square") depthSquare = ToInt(val, depthSquare);
+    else if (key == L"depth_norm")   depthNorm   = Lower(val);
+    else if (key == L"depth_output") depthOutput = Lower(val);
+    else if (key == L"depth_width")  depthWidth  = ToInt(val, depthWidth);
+    else if (key == L"strength")     strength    = ToFloat(val, strength);
+    else if (key == L"convergence")  convergence = ToFloat(val, convergence);
+    else if (key == L"depth_curve")  depthCurve  = ToFloat(val, depthCurve);
+    else if (key == L"temporal")     temporal    = ToFloat(val, temporal);
+    else if (key == L"edge_sigma")   edgeSigma   = ToFloat(val, edgeSigma);
+    else if (key == L"steps")        steps       = ToInt(val, steps);
+    else if (key == L"depth_max_rate") depthMaxRate = ToInt(val, depthMaxRate);
+    else if (key == L"render_scale") renderScale = ToFloat(val, renderScale);
+    else if (key == L"swap_eyes")    swapEyes    = ToBool(val);
+    else if (key == L"sbs_games")    sbsGames    = val;
+    else if (key == L"sbs")          sideBySide  = ToBool(val);
+    else if (key == L"game_depth")   gameDepth   = ToBool(val);
+    else if (key == L"keyboard_hook") keyboardHook = ToBool(val);
+    else if (key == L"game_depth_scale") gameDepthScale = ToFloat(val, gameDepthScale);
+    else if (key == L"game_depth_smoothing") gameDepthSmoothing = ToFloat(val, gameDepthSmoothing);
+    else if (key == L"gun_pop")      gunPop = ToFloat(val, gunPop);
+    else if (key == L"gun_range")    gunRange = ToFloat(val, gunRange);
+    else if (key == L"near_range")   nearRange = ToFloat(val, nearRange);
+    else if (key == L"flat_top")     flatTop = ToFloat(val, flatTop);
+    else if (key == L"flat_bottom")  flatBottom = ToFloat(val, flatBottom);
+    else if (key == L"sr_latency")   srLatency = ToInt(val, srLatency);
+    else if (key == L"show_stats")   showStats = ToBool(val);
+    else if (key == L"output")       output      = (Lower(val) == L"stereoloom" || Lower(val) == L"stereo_loom") ? L"stereoloom" : L"direct";
+    else if (key == L"gpu_index")    gpuIndex    = ToInt(val, gpuIndex);
+    else return false;
+    return true;
+}
 
+std::wstring Config::Get(const std::wstring& key) const
+{
+    wchar_t buf[64];
+    auto f = [&](float v, const wchar_t* fmt) { swprintf(buf, 64, fmt, v); return std::wstring(buf); };
+    auto i = [&](int v) { return std::to_wstring(v); };
+    auto b = [](bool v) { return std::wstring(v ? L"true" : L"false"); };
+    if (key == L"depth_model")  return depthModel;
+    if (key == L"v3_size")      return i(v3Size);
+    if (key == L"depth_width")  return i(depthWidth);
+    if (key == L"strength")     return f(strength, L"%.4f");
+    if (key == L"convergence")  return f(convergence, L"%.3f");
+    if (key == L"depth_curve")  return f(depthCurve, L"%.3f");
+    if (key == L"temporal")     return f(temporal, L"%.3f");
+    if (key == L"edge_sigma")   return f(edgeSigma, L"%.3f");
+    if (key == L"steps")        return i(steps);
+    if (key == L"depth_max_rate") return i(depthMaxRate);
+    if (key == L"render_scale") return f(renderScale, L"%.3f");
+    if (key == L"swap_eyes")    return b(swapEyes);
+    if (key == L"sbs")          return b(sideBySide);
+    if (key == L"game_depth")   return b(gameDepth);
+    if (key == L"keyboard_hook") return b(keyboardHook);
+    if (key == L"game_depth_scale") return f(gameDepthScale, L"%.4f");
+    if (key == L"game_depth_smoothing") return f(gameDepthSmoothing, L"%.2f");
+    if (key == L"gun_pop")      return f(gunPop, L"%.2f");
+    if (key == L"gun_range")    return f(gunRange, L"%.5f");
+    if (key == L"near_range")   return f(nearRange, L"%.3f");
+    if (key == L"flat_top")     return f(flatTop, L"%.3f");
+    if (key == L"flat_bottom")  return f(flatBottom, L"%.3f");
+    return {};
+}
+
+const std::vector<std::wstring>& Config::ProfileKeys()
+{
+    static const std::vector<std::wstring> keys = {
+        L"depth_model", L"v3_size", L"depth_width", L"strength", L"convergence", L"depth_curve", L"temporal",
+        L"edge_sigma", L"steps", L"depth_max_rate", L"render_scale", L"swap_eyes", L"sbs", L"game_depth",
+        L"keyboard_hook", L"game_depth_scale", L"game_depth_smoothing", L"gun_pop", L"gun_range",
+        L"near_range", L"flat_top", L"flat_bottom" };
+    return keys;
+}
+
+Config::Profile Config::CaptureProfile() const
+{
+    Profile p;
+    for (const std::wstring& k : ProfileKeys()) p[k] = Get(k);
+    return p;
+}
+
+void Config::ApplyProfile(const Profile& p)
+{
+    for (const auto& kv : p)
+        if (kv.first != L"auto_start") Set(kv.first, kv.second);
+    Clamp();
+}
+
+void Config::Clamp()
+{
     depthWidth  = std::clamp(depthWidth, 140, 1022);
     {
         const int sizes[] = { 252, 364, 518, 728, 1036 };   // the sizes the V3 model accepts
@@ -166,18 +211,75 @@ bool Config::Load(const std::wstring& path)
     gameDepthSmoothing = std::clamp(gameDepthSmoothing, 0.0f, 0.9f);
     gunPop = std::clamp(gunPop, 0.0f, 1.0f);
     gunRange = std::clamp(gunRange, 0.00001f, 0.05f);
+    nearRange = std::clamp(nearRange, 0.02f, 0.6f);
+    flatTop = std::clamp(flatTop, 0.0f, 0.4f);
+    flatBottom = std::clamp(flatBottom, 0.0f, 0.4f);
+    srLatency = std::clamp(srLatency, 1, 3);
+}
+
+bool Config::Load(const std::wstring& path)
+{
+    FILE* f = _wfopen(path.c_str(), L"rb");
+    if (!f) return false;
+    std::string text;
+    char buf[4096];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+    fclose(f);
+    if (text.size() >= 3 && (unsigned char)text[0] == 0xEF) text.erase(0, 3);   // UTF-8 BOM
+
+    profiles.clear();
+    extraLines.clear();
+    std::wstring section;     // the game whose profile the lines belong to ("" = main settings)
+    bool otherSection = false;
+    const std::wstring all = Widen(text);
+    size_t pos = 0;
+    while (pos <= all.size())
+    {
+        size_t end = all.find(L'\n', pos);
+        if (end == std::wstring::npos) end = all.size();
+        std::wstring line = Trim(all.substr(pos, end - pos));
+        pos = end + 1;
+        if (line.empty() || line[0] == L'#' || line[0] == L';') continue;
+        if (line[0] == L'[')
+        {
+            // [game: doom.exe] starts a game's own settings.
+            std::wstring head = Lower(Trim(line.substr(1, line.find(L']') == std::wstring::npos ? std::wstring::npos : line.find(L']') - 1)));
+            section.clear();
+            otherSection = true;
+            if (head.rfind(L"game", 0) == 0)
+            {
+                head = Trim(head.substr(4));
+                if (!head.empty() && head[0] == L':') head = Trim(head.substr(1));
+                if (!head.empty()) { section = head; otherSection = false; profiles[section]; }
+            }
+            continue;
+        }
+        const size_t eq = line.find(L'=');
+        if (eq == std::wstring::npos) continue;
+        const std::wstring key = Lower(Trim(line.substr(0, eq)));
+        const std::wstring val = Trim(line.substr(eq + 1));
+
+        if (!section.empty()) { profiles[section][key] = val; continue; }
+        if (otherSection) continue;
+        if (!Set(key, val)) extraLines.push_back(key + L" = " + val);
+    }
+    sideBySide = false;   // only means something in a game's profile
+    Clamp();
     return true;
 }
 
 bool Config::Save(const std::wstring& path) const
 {
-    FILE* f = _wfopen(path.c_str(), L"wb");
+    const std::wstring tmp = path + L".new";
+    FILE* f = _wfopen(tmp.c_str(), L"wb");
     if (!f) return false;
     auto b = [](bool v) { return v ? "true" : "false"; };
     fprintf(f,
         "# StereoForge settings. Save this file, then choose \"Reload settings\" in the tray menu.\n"
         "\n"
-        "# Part of the game window's title, or several with ; between them. StereoForge starts 3D when it sees one (if auto_start = true).\n"
+        "# Games to start 3D on by themselves (if auto_start = true): part of the window's title, or the program's\n"
+        "# name (doom.exe), several with ; between them. Games with their own settings (at the end) start too.\n"
         "window_title = %s\n"
         "auto_start = %s\n"
         "\n"
@@ -231,15 +333,51 @@ bool Config::Save(const std::wstring& path) const
         "game_depth_scale = %.4f\n"
         "# Game depth: steadies the shimmer from TAA and upscalers, 0 (off) to 0.9.\n"
         "game_depth_smoothing = %.2f\n"
-        "# Game depth: extra pop-out for the gun in your hands, 0 (none) to 1 (as much again as the 3D depth).\n"
+        "# Close-up pop-out: the gun in your hands (game depth) or the nearest things (AI depth) come further out,\n"
+        "# 0 (none) to 1 (as much again as the 3D depth).\n"
         "gun_pop = %.2f\n"
         "# Game depth: how far from the camera counts as the gun (fraction of the far plane; 0.002 is about 2 m).\n"
         "gun_range = %.5f\n"
+        "# AI depth: gun_pop also brings the nearest part of the scene out; this is how much counts as near\n"
+        "# (0.15 = the nearest 15%% of the depth).\n"
+        "near_range = %.3f\n"
+        "# AI depth: keep a band along the top or bottom of the picture flat at the screen, for subtitles\n"
+        "# and HUD (fraction of the height: 0.12 = the bottom 12%%; 0 = off).\n"
+        "flat_top = %.3f\n"
+        "flat_bottom = %.3f\n"
+        "\n"
+        "# Built-in output: refreshes ahead the eye tracking predicts (1 snappiest, 2 Leia's usual, 3 smoothest).\n"
+        "sr_latency = %d\n"
+        "show_stats = %s\n"
         "\n"
         "# Graphics card number, or -1 for the one with the most memory.\n"
         "gpu_index = %d\n",
         Narrow(windowTitle).c_str(), b(autoStart), Narrow(depthModel).c_str(), v3Size, depthWidth, depthSquare, Narrow(depthNorm).c_str(), Narrow(depthOutput).c_str(),
-        strength, convergence, depthCurve, temporal, edgeSigma, steps, depthMaxRate, renderScale, b(swapEyes), Narrow(output).c_str(), b(keyboardHook), b(gameDepth), Narrow(sbsGames).c_str(), gameDepthScale, gameDepthSmoothing, gunPop, gunRange, gpuIndex);
+        strength, convergence, depthCurve, temporal, edgeSigma, steps, depthMaxRate, renderScale, b(swapEyes), Narrow(output).c_str(), b(keyboardHook), b(gameDepth), Narrow(sbsGames).c_str(), gameDepthScale, gameDepthSmoothing, gunPop, gunRange,
+        nearRange, flatTop, flatBottom, srLatency, b(showStats), gpuIndex);
+
+    if (!extraLines.empty())
+    {
+        fprintf(f, "\n# Settings this version of StereoForge doesn't use (kept as they were).\n");
+        for (const std::wstring& l : extraLines) fprintf(f, "%s\n", Narrow(l).c_str());
+    }
+    fprintf(f,
+        "\n"
+        "# Per-game settings: [game: program.exe], then any of the settings above that should be different\n"
+        "# for that game (sbs = true: the game shows side-by-side 3D itself; auto_start = false: don't start\n"
+        "# 3D by itself). The tray menu's \"Remember these settings for this game\" makes one.\n");
+    for (const auto& pr : profiles)
+    {
+        fprintf(f, "\n[game: %s]\n", Narrow(pr.first).c_str());
+        for (const auto& kv : pr.second)
+            fprintf(f, "%s = %s\n", Narrow(kv.first).c_str(), Narrow(kv.second).c_str());
+    }
+    const bool ok = fflush(f) == 0;
     fclose(f);
+    if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
     return true;
 }

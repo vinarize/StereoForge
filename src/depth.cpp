@@ -117,10 +117,35 @@ bool DepthEngine::Submit(const uint8_t* rgba, size_t pitch, int w, int h)
         m_jw = w;
         m_jh = h;
         m_hasJob = true;   // replaces a queued job that hasn't started yet
+        m_jobWarm = false;
         m_busy = true;
     }
     m_cv.notify_one();
     return true;
+}
+
+void DepthEngine::Prewarm(int w, int h)
+{
+    if (w <= 0 || h <= 0) return;
+    {
+        std::lock_guard<std::mutex> lk(m_mu);
+        if (m_hasJob) return;                      // a real picture is already waiting: that warms it up
+        m_job.assign((size_t)w * h * 4, 128);      // plain grey
+        m_jw = w;
+        m_jh = h;
+        m_hasJob = true;
+        m_jobWarm = true;
+        m_busy = true;
+    }
+    m_cv.notify_one();
+}
+
+void DepthEngine::ResetHistory()
+{
+    m_reset = true;
+    std::lock_guard<std::mutex> lk(m_mu);
+    m_hasResult = false;              // made before the reset: from the old game, model or settings
+    m_result = DepthResult{};
 }
 
 bool DepthEngine::Take(DepthResult& out)
@@ -285,6 +310,7 @@ void DepthEngine::Run()
         for (;;)
         {
             int w = 0, h = 0;
+            bool warm = false;
             {
                 std::unique_lock<std::mutex> lk(m_mu);
                 m_cv.wait(lk, [&] { return m_quit.load() || m_hasJob; });
@@ -292,6 +318,8 @@ void DepthEngine::Run()
                 job.swap(m_job);
                 w = m_jw;
                 h = m_jh;
+                warm = m_jobWarm;
+                m_jobWarm = false;
                 m_hasJob = false;
             }
 
@@ -351,6 +379,14 @@ void DepthEngine::Run()
             const auto t0 = std::chrono::steady_clock::now();
             auto outs = session->Run(Ort::RunOptions{ nullptr }, inNames, &in, 1, outNames, 1);
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (warm)
+            {
+                Log("Depth: warmed up for %d x %d in %.0f ms, ready for the game", w, h, ms);
+                firstRun = false;
+                std::lock_guard<std::mutex> lk(m_mu);
+                m_busy = m_hasJob;
+                continue;
+            }
 
             const auto info = outs[0].GetTensorTypeAndShapeInfo();
             const auto oshape = info.GetShape();
@@ -371,14 +407,18 @@ void DepthEngine::Run()
             }
             else
             {
-                raw = outs[0].GetTensorData<float>();
+                // 32-bit output: a bad pixel (NaN or infinity) would upset the
+                // depth range for the whole picture, so it's zeroed like the 16-bit ones.
+                const float* fp = outs[0].GetTensorData<float>();
+                output.resize((size_t)ow * oh);
+                for (size_t i = 0; i < output.size(); ++i) output[i] = std::isfinite(fp[i]) ? fp[i] : 0.0f;
+                raw = output.data();
             }
 
             if (m_output == DepthOutput::Depth)
             {
                 // Distance (bigger = farther): turn it into disparity (bigger = nearer),
                 // which is what the eyes' shift is proportional to.
-                if (raw != output.data()) output.assign(raw, raw + (size_t)ow * oh);
                 for (float& v : output) v = (std::isfinite(v) && v > 1e-4f) ? 1.0f / v : 0.0f;
                 raw = output.data();
             }
@@ -390,7 +430,7 @@ void DepthEngine::Run()
             PostProcess(raw, ow, oh, r.depth);
             r.gw = w;
             r.gh = h;
-            r.guide = job;
+            r.guide = std::move(job);   // not needed again: saves copying the picture
             r.ms = ms;
 
             if (firstRun)

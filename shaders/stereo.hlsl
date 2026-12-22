@@ -17,6 +17,10 @@ cbuffer Params : register(b0)
     float  gameSmooth;   // game depth: how much of the last frame's depth to keep (0 = none)
     float  gunPop;       // game depth: extra pop-out for things right in front of the camera (the gun)
     float  gunRange;     // game depth: how far that reaches (fraction of the far plane)
+    float  nearPop;      // AI depth: extra pop-out for the nearest part of the scene
+    float  nearRange;    // AI depth: how much of the depth range counts as near
+    float  flatTop;      // AI depth: band along the top kept flat at the screen (fraction of the height)
+    float  flatBottom;   // AI depth: the same along the bottom (subtitles, HUD)
 };
 
 SamplerState linClamp   : register(s0);
@@ -89,7 +93,13 @@ float PSUpsample(VSOut i) : SV_Target
             dsum += w * d;
         }
     }
-    return dsum / max(wsum, 1e-6);
+    float n = dsum / max(wsum, 1e-6);
+    // Close-up pop-out: the nearest things (a gun, a hand, a car's bonnet)
+    // come further out than the rest.
+    n += nearPop * smoothstep(1.0 - nearRange, 1.0, n);
+    // Bands for subtitles and HUD: flat, at the screen.
+    if (i.uv.y < flatTop || i.uv.y > 1.0 - flatBottom) n = convergence;
+    return n;
 }
 
 // ---------------------------------------------------------------------------
@@ -116,7 +126,7 @@ float4 PSStereo(VSOut i) : SV_Target
     if (hasDepth < 0.5 || strength <= 0.0)
         return float4(srcColor.SampleLevel(linClamp, uv, 0).rgb, 1.0);
 
-    float dMax  = strength * (1.0 + gunPop - convergence);   // nearest possible shift (the gun can come further out)
+    float dMax  = strength * (1.0 + gunPop + nearPop - convergence);   // nearest possible shift (close-ups can come further out)
     float dMin  = -strength * convergence;          // farthest possible shift
     int   n     = max(steps, 4);
     float dStep = (dMax - dMin) / n;

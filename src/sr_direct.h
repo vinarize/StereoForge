@@ -25,6 +25,8 @@ public:
     // isn't installed or can't be reached; Error() says why.
     bool Init(ID3D11Device* device, ID3D11DeviceContext* context);
     const std::string& Error() const { return m_error; }
+    // Refreshes ahead the eye tracking predicts (1..3); used from the next weaver.
+    void SetLatency(int frames) { if (frames != m_latency) { m_latency = frames; DestroyWeaver(); } }
     bool Ready() const { return m_srContext != nullptr; }
 
     // Shows the 3D over `area` (screen pixels): weaves the side-by-side texture
@@ -82,6 +84,7 @@ private:
 
     alignas(16) unsigned char m_weaverMem[4096] = {};   // the weaver object (Leia's holds one pointer; room to spare)
     bool m_weaverAlive = false;
+    int m_latency = 2;
     UINT m_weaverW = 0, m_weaverH = 0;
 
     ID3D11Device* m_dev = nullptr;

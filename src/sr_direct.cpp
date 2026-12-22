@@ -2,6 +2,7 @@
 #include "config.h"
 
 #include <cstring>
+#include <vector>
 
 namespace
 {
@@ -34,9 +35,8 @@ bool SRDirect::LoadRuntime()
     const std::wstring bin = std::wstring(pf) + L"\\LeiaSR\\Platform\\bin\\";
 
     auto load = [&](const wchar_t* dll) -> HMODULE {
-        HMODULE h = LoadLibraryExW((bin + dll).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-        if (!h) h = LoadLibraryW(dll);   // installed elsewhere but on PATH
-        return h;
+        // Only from Leia's own folder: never a copy of the same name found elsewhere.
+        return LoadLibraryExW((bin + dll).c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     };
     m_core = load(L"SimulatedRealityCore.dll");
     m_displays = load(L"SimulatedRealityDisplays.dll");
@@ -47,6 +47,20 @@ bool SRDirect::LoadRuntime()
         return false;
     }
 
+    {
+        // StereoForge calls parts of Leia's runtime that Leia doesn't document;
+        // its version goes in the log, in case a Leia update changes them.
+        const std::wstring dxPath = bin + L"SimulatedRealityDirectX.dll";
+        DWORD dummy = 0;
+        const DWORD size = GetFileVersionInfoSizeW(dxPath.c_str(), &dummy);
+        std::vector<unsigned char> vi(size ? size : 1);
+        VS_FIXEDFILEINFO* ffi = nullptr;
+        UINT len = 0;
+        if (size && GetFileVersionInfoW(dxPath.c_str(), 0, size, vi.data()) &&
+            VerQueryValueW(vi.data(), L"\\", reinterpret_cast<void**>(&ffi), &len) && ffi)
+            Log("SR: Leia runtime %u.%u.%u.%u", HIWORD(ffi->dwFileVersionMS), LOWORD(ffi->dwFileVersionMS),
+                HIWORD(ffi->dwFileVersionLS), LOWORD(ffi->dwFileVersionLS));
+    }
     std::string& e = m_error;
     bool ok = Get(m_core, "newSRContext", m_newContext, e) &&
               Get(m_core, "initializeSRContext", m_initContext, e) &&
@@ -211,7 +225,8 @@ bool SRDirect::EnsureWeaver(UINT sbsW, UINT sbsH)
     m_weaverW = sbsW;
     m_weaverH = sbsH;
     m_setSrgb(m_weaverMem, false, false);   // the views already convert sRGB <-> linear
-    m_setLatencyFrames(m_weaverMem, 2);     // eye prediction: about two refreshes from weave to light
+    m_setLatencyFrames(m_weaverMem, (unsigned long long)m_latency);   // eye prediction: refreshes from weave to light
+    Log("SR: eye prediction %d refresh%s ahead", m_latency, m_latency == 1 ? "" : "es");
     // Late latching: the eye position is read on the GPU at the last moment
     // before the weave runs, not when it was queued (Stereo Loom's default).
     if (m_lateLatch) { m_lateLatch(m_weaverMem, true); Log("SR: late latching on"); }

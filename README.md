@@ -9,8 +9,11 @@ game window --> StereoForge (AI depth + 3D views + eye-tracked weave, all on the
 
 - **Captures the game window directly on the GPU.** StereoForge never takes focus, so your
   controller, keyboard and mouse keep going to the game.
-- **AI depth (Depth Anything V2)** runs on the GPU through DirectML, in its own thread, so the
-  picture never waits for it.
+- **AI depth (Depth Anything 3 or V2, or YOLO26 depth)** runs on the GPU through DirectML, in
+  its own thread, so the picture never waits for it. The model is warmed up when StereoForge
+  starts, so the first game doesn't stall.
+- **Or the game's own exact depth**, through the StereoForge ReShade add-on (DirectX 11, 12 and Vulkan).
+- **Per-game settings**, matched by the game's program name.
 - **Depth edges follow the picture's edges.** An edge-aware filter keeps depth from bleeding
   into the background, which is what causes halos around characters.
 - **Correct occlusion.** Each eye is drawn by searching along the line of sight, so near
@@ -81,13 +84,41 @@ Check with **Ctrl+Alt+D** (depth view): near things should be white, far things 
 | Ctrl+Alt+Right / Left | more / less pop-out (screen plane further back / forward) |
 | Ctrl+Alt+S | swap eyes (if depth looks inside-out) |
 | Ctrl+Alt+D | show the depth map (white = near) |
+| Ctrl+Alt+A | 3D sliders window |
+| Ctrl+Alt+I | stats window |
+| Ctrl+Alt+PgUp / PgDn | game depth: more depth up close / in the distance |
 | Ctrl+Alt+Q | quit StereoForge |
 
-You can also click the tray icon for a menu: start/stop, settings, log and quit.
+You can also click the tray icon for a menu: start/stop, model, presets, output, settings, log and quit.
+If a game with strict anti-cheat objects to the keyboard hook, untick **Hotkeys work in every game**
+(or give that game its own settings with `keyboard_hook = false`).
+
+## Per-game settings
+
+While 3D is on a game, tray menu > **Remember these settings for this game (game.exe)**. From then on:
+
+- 3D starts on that game by itself, found by its program name (so a browser or chat window with
+  the game's name in its title is never picked by mistake).
+- Its depth, pop-out, model, quality, game-depth settings and side-by-side choice are its own.
+  Any change you make while it's on (hotkeys, sliders, tray menu) is saved for that game only.
+- Untick the same item to go back to the main settings.
+
+They're kept at the end of the settings file as `[game: program.exe]` sections, which you can edit too.
+`window_title` also accepts program names (`doomthedarkages.exe`).
+
+## Presets and the stats window
+
+- Tray menu > **Quality / speed preset**: Quality, Balanced or Performance set the model, depth
+  size, depth update rate, eye resolution and search steps in one go (for this game only, if it
+  has its own settings).
+- **Ctrl+Alt+I** opens a small stats window: frame rate, depth updates and model time, StereoForge's
+  time per frame, the weave rate, and what's in use. With a second monitor it opens there, because
+  flat text on the Odyssey's 3D lens is hard to read.
 
 ## Settings
 
-Tray menu > **Open settings file**, edit, save, then tray menu > **Reload settings**.
+Tray menu > **Open settings file**. StereoForge notices when you save the file and uses it at
+once (tray menu > **Reload settings** does the same by hand). Settings it doesn't know are kept.
 
 - `strength`: overall depth. 0.008 means each eye shifts up to 0.8% of the width.
 - `convergence`: where the screen sits in the scene. Lower values pop more out of the screen.
@@ -97,7 +128,13 @@ Tray menu > **Open settings file**, edit, save, then tray menu > **Reload settin
 - `edge_sigma`: smaller makes sharper depth edges.
 - `steps`: more steps give cleaner outlines but run slower.
 - `render_scale`: 0.5 halves each eye's resolution if you need more speed.
-- `window_title`: part of the game window's title, used for auto-start.
+- `window_title`: part of the game window's title or the program name, used for auto-start.
+- `gun_pop`: close-up pop-out. With game depth it brings the gun in your hands out; with AI depth,
+  the nearest things (`near_range` sets how much counts as near).
+- `flat_bottom`, `flat_top`: AI depth only. Keeps a band along the bottom or top flat at the
+  screen, for subtitles and HUD (0.12 = 12% of the height).
+- `sr_latency`: built-in output. How many refreshes ahead the eye tracking predicts: 1 is
+  snappiest, 2 is Leia's usual, 3 is smoothest at low frame rates (also in the tray's 3D output menu).
 
 ## If something is wrong
 
@@ -106,21 +143,35 @@ Tray menu > **Open settings file**, edit, save, then tray menu > **Reload settin
   StereoForge's tooltip says "3D on".
 - **Depth looks inside-out:** press Ctrl+Alt+S.
 - **Eye strain:** lower the depth (Ctrl+Alt+Down) or raise `convergence` with Ctrl+Alt+Left.
-- **Low frame rate:** set `render_scale = 0.75` or `depth_width = 392`.
+- **Low frame rate:** choose the **Performance** preset, or set `render_scale = 0.75` or `depth_width = 392`.
+- **The graphics driver reset** (a game crashed the driver, a driver update): StereoForge starts its
+  graphics again and turns the 3D back on by itself.
 - **Wrong graphics card:** set `gpu_index` to the number the log shows for your card.
 
 ## Honest limits
 
 - The depth is an AI estimate from a single picture. It's very good, but it isn't the game's
-  true depth. HUD elements may get odd depth.
+  true depth. HUD elements may get odd depth (use `flat_bottom`, or the game's own depth).
+- The built-in output calls parts of Leia's SR runtime that Leia doesn't document (the same ones
+  its own SDK uses). A future Leia update could change them; the log records the runtime's
+  version, and **3D output > Stereo Loom** is the fallback if that happens.
 - The 3D image trails the game by roughly one frame, and depth trails by a frame or two more.
 
 ## Building it yourself (optional)
 
-The source is in `source\`. With Visual Studio (Desktop development with C++), double-click
-`source\build.bat`. The included exe was built with MinGW-w64 using `source\build_mingw.sh`.
+The source is in `src\` and `shaders\` (the shaders are compiled when StereoForge starts, so
+`shaders\stereo.hlsl` must stay next to the exe). With Visual Studio (Desktop development with C++),
+run `build.bat`, or use `CMakeLists.txt`. The release exe is built with MinGW-w64 using `build_mingw.sh`.
+The ReShade add-on's source and build script are in `reshade\`.
 
 ## Credits
 
-Depth Anything V2 (Apache 2.0); ONNX Runtime and DirectML (MIT); Stereo Loom (MIT) by effcol and
-contributors, which does the weaving.
+StereoForge doesn't include any models; `get_files.bat` downloads them. Their licences differ:
+
+- Depth Anything 3 (Large, Base, Small) and Depth Anything V2 Small: Apache 2.0.
+- Depth Anything V2 Base and Large: CC BY-NC 4.0, non-commercial use only.
+- YOLO26 depth (made by `export_models.bat`): Ultralytics, AGPL-3.0.
+
+Also: ONNX Runtime and DirectML (MIT); Leia SR runtime (installed by the Odyssey 3D Hub, not
+included); ReShade (BSD 3-clause) for the add-on; Stereo Loom (MIT) by effcol and contributors,
+for the optional Stereo Loom output.

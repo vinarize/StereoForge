@@ -28,8 +28,12 @@ namespace
         float gameSmooth;
         float gunPop;
         float gunRange;
+        float nearPop;
+        float nearRange;
+        float flatTop;
+        float flatBottom;
     };
-    static_assert(sizeof(Params) == 64, "Params must match the shader's cbuffer");
+    static_assert(sizeof(Params) == 80, "Params must match the shader's cbuffer");
 
     int Round14(float v) { return std::max(14, (int)std::lround(v / 14.0f) * 14); }
 
@@ -349,7 +353,7 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     p.edgeSigma = cfg.edgeSigma;
     // Search steps: about one per 1.5 pixels of the largest possible shift
     // (the refinement after the hit gets sub-pixel accuracy), up to the setting.
-    const float shiftPx = cfg.strength * (1.0f + (m_gameLive ? cfg.gunPop : 0.0f)) * (float)m_eyeW;
+    const float shiftPx = cfg.strength * (1.0f + cfg.gunPop) * (float)m_eyeW;
     p.steps = std::clamp((int)std::ceil(shiftPx / 1.5f), 8, std::max(8, cfg.steps));
     p.showDepth = showDepth ? 1 : 0;
     p.hasDepth = (m_haveDepth || m_gameLive) ? 1.0f : 0.0f;
@@ -358,6 +362,10 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     p.gameSmooth = m_havePrevGame ? cfg.gameDepthSmoothing : 0.0f;
     p.gunPop = m_gameLive ? cfg.gunPop : 0.0f;
     p.gunRange = cfg.gunRange;
+    p.nearPop = m_gameLive ? 0.0f : cfg.gunPop;
+    p.nearRange = cfg.nearRange;
+    p.flatTop = m_gameLive ? 0.0f : cfg.flatTop;
+    p.flatBottom = m_gameLive ? 0.0f : cfg.flatBottom;
     memcpy(ms.pData, &p, sizeof(p));
     m_ctx->Unmap(m_cb.Get(), 0);
 }

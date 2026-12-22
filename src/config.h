@@ -1,6 +1,8 @@
 // StereoForge - settings, logging and small helpers.
 #pragma once
+#include <map>
 #include <string>
+#include <vector>
 
 struct Config
 {
@@ -51,11 +53,37 @@ struct Config
     float gameDepthSmoothing = 0.6f;  // against shimmer from TAA / upscalers: 0 = off
     float gunPop = 0.0f;              // game depth: extra pop-out for the gun, 0 .. 1
     float gunRange = 0.002f;          // game depth: what counts as "the gun" (fraction of the far plane, about 2 m)
+    // AI depth: the same close-up pop-out (gun_pop) for the nearest part of the
+    // scene (this fraction of the depth range, 0.15 = the nearest 15%).
+    float nearRange = 0.15f;
+    // AI depth: bands kept flat at the screen (fractions of the picture height),
+    // for subtitles, health bars and other HUD along the top or bottom edge.
+    float flatTop = 0.0f, flatBottom = 0.0f;
+
+    // Built-in output: how many refreshes ahead the eye tracking predicts.
+    // 1 = snappiest, 2 = Leia's usual, 3 = smoothest on slow frame rates.
+    int srLatency = 2;
+    bool showStats = false;           // the stats window is open (remembered)
+
+    // Per-game settings, by the game's program name (lower case, "doom.exe").
+    // Each holds setting = value pairs that replace the main ones while 3D is
+    // on that game; "sbs" = true means it shows side-by-side 3D itself.
+    using Profile = std::map<std::wstring, std::wstring>;
+    std::map<std::wstring, Profile> profiles;
+    bool sideBySide = false;          // only in a game's profile: its own side-by-side 3D
+    std::vector<std::wstring> extraLines;   // settings this version doesn't know: kept as they were
 
     int   gpuIndex    = -1;       // -1: the graphics card with the most memory
 
     bool Load(const std::wstring& path);
-    bool Save(const std::wstring& path) const;
+    bool Save(const std::wstring& path) const;   // to a new file first, then swapped in (never half-written)
+
+    bool Set(const std::wstring& key, const std::wstring& value);   // false: not a setting
+    std::wstring Get(const std::wstring& key) const;                // "" for keys it doesn't know
+    void Clamp();
+    static const std::vector<std::wstring>& ProfileKeys();          // the settings a game's profile holds
+    Profile CaptureProfile() const;                                 // those settings as they are now
+    void ApplyProfile(const Profile& p);
 };
 
 std::wstring ExeDir();

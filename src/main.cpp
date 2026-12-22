@@ -15,7 +15,10 @@
 #include <dwmapi.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdarg>
 #include <cwctype>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -26,6 +29,7 @@
 #include "sr_direct.h"
 #include "gamedepth.h"
 #include "sliders.h"
+#include "stats.h"
 #include "renderer.h"
 
 namespace
@@ -35,19 +39,26 @@ namespace
     enum : int
     {
         HK_TOGGLE = 1, HK_DEPTH_UP, HK_DEPTH_DOWN, HK_POP_MORE, HK_POP_LESS,
-        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS,
+        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS,
     };
     enum : UINT
     {
         ID_START = 100, ID_START_DELAYED, ID_STOP, ID_SHOW_DEPTH, ID_SWAP, ID_SETTINGS, ID_RELOAD, ID_LOG, ID_QUIT,
         ID_MODEL_FIRST = 200,   // + index into kModels
         ID_RATE_FIRST = 300,    // + index into kRates
-        ID_OUT_DIRECT = 400, ID_OUT_LOOM, ID_GAME_DEPTH, ID_SLIDERS, ID_SBS, ID_KBHOOK,
+        ID_OUT_DIRECT = 400, ID_OUT_LOOM, ID_GAME_DEPTH, ID_SLIDERS, ID_SBS, ID_KBHOOK, ID_STATS, ID_PROFILE,
+        ID_PRESET_FIRST = 500,  // + Preset
+        ID_LATENCY_FIRST = 600, // + 1..3
     };
+    constexpr UINT kQuality = 0, kBalanced = 1, kPerformance = 2, kPresetCount = 3;
 
     struct App
     {
-        Config cfg;
+        Config base;                    // the settings file: main settings and every game's own
+        Config cfg;                     // in use now: the main settings with the game's own on top
+        std::wstring profile;           // the game (program name) whose own settings are in use, or ""
+        FILETIME cfgStamp{};            // the settings file as StereoForge last read or wrote it
+        DWORD stampCheck = 0;
         std::wstring dir, cfgPath, logPath, shaderPath;
 
         Renderer renderer;
@@ -57,6 +68,8 @@ namespace
         SRDirect sr;
         GameDepth gameDepth;
         SliderPanel sliders;
+        StatsWindow stats;
+        unsigned statTicks = 0;         // the log gets every second set of numbers
         double msRender = 0, msShow = 0;    // time spent per 2 s, for the log
         bool directFrame = false;       // there is a picture to weave
         unsigned weaves = 0;
@@ -162,23 +175,30 @@ namespace
         Shell_NotifyIconW(NIM_MODIFY, &g.nid);
     }
 
-    struct FindCtx { std::wstring needle; HWND best = nullptr; long bestArea = 0; };
+    struct FindCtx { std::wstring needle; bool exe = false; HWND best = nullptr; long bestArea = 0; };
+
+    // The window's program, by file name in lower case ("doomthedarkages.exe"), or "".
+    std::wstring ExeName(HWND h)
+    {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!p) return {};
+        wchar_t path[MAX_PATH] = {};
+        DWORD n = MAX_PATH;
+        const bool ok = QueryFullProcessImageNameW(p, 0, path, &n);
+        CloseHandle(p);
+        if (!ok) return {};
+        std::wstring exe = Lower(path);
+        return exe.substr(exe.find_last_of(L'\\') + 1);
+    }
 
     // Browsers, Claude, Explorer and editors can have the game's name in their
     // title (a web page or chat about it); the search for the game skips them.
     bool IsNotAGame(HWND h)
     {
-        DWORD pid = 0;
-        GetWindowThreadProcessId(h, &pid);
-        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        if (!p) return false;
-        wchar_t path[MAX_PATH] = {};
-        DWORD n = MAX_PATH;
-        const bool ok = QueryFullProcessImageNameW(p, 0, path, &n);
-        CloseHandle(p);
-        if (!ok) return false;
-        std::wstring exe = Lower(path);
-        exe = exe.substr(exe.find_last_of(L'\\') + 1);
+        const std::wstring exe = ExeName(h);
+        if (exe.empty()) return false;
         static const wchar_t* skip[] = { L"claude.exe", L"chrome.exe", L"msedge.exe", L"firefox.exe", L"opera.exe",
                                          L"brave.exe", L"vivaldi.exe", L"explorer.exe", L"notepad.exe", L"code.exe",
                                          L"discord.exe", L"steamwebhelper.exe" };
@@ -190,8 +210,8 @@ namespace
     {
         auto* ctx = reinterpret_cast<FindCtx*>(lp);
         if (h == g.hwnd || !IsWindowVisible(h) || IsIconic(h)) return TRUE;
-        if (Lower(WindowTitle(h)).find(ctx->needle) == std::wstring::npos) return TRUE;
-        if (IsNotAGame(h)) return TRUE;
+        if (ctx->exe ? ExeName(h) != ctx->needle : Lower(WindowTitle(h)).find(ctx->needle) == std::wstring::npos) return TRUE;
+        if (!ctx->exe && IsNotAGame(h)) return TRUE;
         RECT r{};
         GetClientRect(h, &r);
         const long area = (r.right - r.left) * (r.bottom - r.top);
@@ -199,10 +219,18 @@ namespace
         return TRUE;
     }
 
-    // window_title may list several games, ";" between them.
+    // window_title may list several games, ";" between them: parts of window
+    // titles, or program names (doom.exe). Games with their own settings count
+    // too, unless those say auto_start = false.
     HWND FindGameWindow()
     {
-        const std::wstring list = g.cfg.windowTitle + L";";
+        std::wstring list = g.base.windowTitle + L";";
+        for (const auto& pr : g.base.profiles)
+        {
+            const auto a = pr.second.find(L"auto_start");
+            if (a != pr.second.end() && Lower(a->second) != L"true" && a->second != L"1") continue;
+            list += pr.first + L";";
+        }
         size_t pos = 0, end;
         while ((end = list.find(L';', pos)) != std::wstring::npos)
         {
@@ -213,6 +241,7 @@ namespace
             if (key.empty()) continue;
             FindCtx ctx;
             ctx.needle = Lower(key);
+            ctx.exe = ctx.needle.size() > 4 && ctx.needle.compare(ctx.needle.size() - 4, 4, L".exe") == 0;
             EnumWindows(FindProc, reinterpret_cast<LPARAM>(&ctx));
             if (ctx.bestArea > 0) return ctx.best;
         }
@@ -264,7 +293,11 @@ namespace
         if (g.anchor) ShowWindow(g.anchor, SW_HIDE);
     }
 
-    void Stop3D(const wchar_t* why)
+    void UseSettingsFor(const std::wstring& exe);
+
+    // keepSettings: 3D is only moving or restarting, so the game's own
+    // settings stay in use (no needless model reload).
+    void Stop3D(const wchar_t* why, bool keepSettings = false)
     {
         if (!g.active) return;
         g.capture.Stop();
@@ -281,6 +314,7 @@ namespace
         g.active = false;
         g.published = nullptr;
         g.target = nullptr;
+        if (!keepSettings && !g.profile.empty()) UseSettingsFor(L"");   // back to the main settings
         if (why) Notify(why);
         UpdateTooltip();
     }
@@ -304,7 +338,7 @@ namespace
         if (g.active)
         {
             const bool wasDirect = g.direct;
-            Stop3D(nullptr);
+            Stop3D(nullptr, true);
             g.direct = wasDirect;
             // Stereo Loom picks the window to draw over only when a sender
             // starts, and checks about twice a second: stay quiet long enough
@@ -313,9 +347,13 @@ namespace
         }
         if (!g.capture.Start(g.renderer.Device(), target))
         {
+            if (!g.profile.empty()) UseSettingsFor(L"");
             Notify(L"Couldn't capture \"" + WindowTitle(target) + L"\". Is it a game window (not minimised)?", true);
             return;
         }
+        // This game's own settings, if it has some.
+        const std::wstring exe = IsNotAGame(target) ? std::wstring() : ExeName(target);
+        UseSettingsFor(exe);
         if (!g.direct) ShowAnchor(target);   // before the first frame is sent, so Stereo Loom finds it
         else
         {
@@ -337,20 +375,53 @@ namespace
         g.depth.ResetHistory();
         // Side by side: a game on the list, or the "next window is side by side"
         // choice from the tray (for videos in a browser or player).
-        g.sbs = g.sbsNext || IsSbsGame(g.cfg.sbsGames, target);
+        g.sbs = g.sbsNext || (g.profile.empty() ? IsSbsGame(g.cfg.sbsGames, target) : g.cfg.sideBySide);
         g.sbsSession = g.sbsNext;
         g.sbsNext = false;
         if (g.sbs) Log("Input: the game shows side-by-side 3D itself; passing it straight through");
         std::wstring msg = L"3D on: " + WindowTitle(target);
         if (g.sbs) msg += L"\n(the game's own side-by-side 3D)";
+        if (!g.profile.empty()) msg += L"\n(with this game's own settings)";
         if (!g.depth.Ready() && !g.depth.Failed()) msg += L"\n(the depth model is still loading)";
         Notify(msg);
         UpdateTooltip();
     }
 
+    void StampSettings()
+    {
+        WIN32_FILE_ATTRIBUTE_DATA fa{};
+        if (GetFileAttributesExW(g.cfgPath.c_str(), GetFileExInfoStandard, &fa)) g.cfgStamp = fa.ftLastWriteTime;
+    }
+
+    // Saves what's in use: into the game's own settings while a game that has
+    // them is on, otherwise into the main settings.
     void SaveSettings()
     {
-        g.cfg.Save(g.cfgPath);
+        if (!g.profile.empty())
+        {
+            if (!g.sbsSession) g.cfg.sideBySide = g.sbs;
+            Config::Profile p = g.cfg.CaptureProfile();
+            const Config::Profile& old = g.base.profiles[g.profile];
+            const auto a = old.find(L"auto_start");
+            if (a != old.end()) p[L"auto_start"] = a->second;
+            Config next = g.cfg;                       // the settings that aren't per game...
+            next.ApplyProfile(g.base.CaptureProfile()); // ...with the main values of those that are
+            next.profiles = g.base.profiles;
+            next.profiles[g.profile] = p;
+            next.extraLines = g.base.extraLines;
+            next.sideBySide = false;
+            g.base = next;
+            g.cfg.profiles = g.base.profiles;
+        }
+        else
+        {
+            const auto profiles = g.base.profiles;
+            g.base = g.cfg;
+            g.base.profiles = profiles;
+            g.base.sideBySide = false;
+        }
+        if (!g.base.Save(g.cfgPath)) Log("Couldn't save the settings file (is it open in another program?)");
+        StampSettings();
         g.depth.SetTuning(g.cfg.depthCurve, g.cfg.temporal);
         UpdateTooltip();
     }
@@ -361,6 +432,17 @@ namespace
             if (save) SaveSettings();
             else { g.depth.SetTuning(g.cfg.depthCurve, g.cfg.temporal); UpdateTooltip(); }
         });
+    }
+
+    void ToggleStats()
+    {
+        if (g.stats.Visible()) g.stats.Hide();
+        else g.stats.Show(GetModuleHandleW(nullptr), g.active ? g.target : nullptr, [] {
+            g.cfg.showStats = false;
+            SaveSettings();
+        });
+        g.cfg.showStats = g.stats.Visible();
+        SaveSettings();
     }
 
     bool FileExists(const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
@@ -459,35 +541,109 @@ namespace
             Notify(L"Depth model not found:\n" + model + L"\nRun get_files.bat to download it.", true);
             return false;
         }
+        // Get the slow first run (DirectML compiling the network) done now, at
+        // the size a game on this screen will most likely need, so the 3D
+        // doesn't stall for seconds when the game starts.
+        int pw = g.cfg.squareSize, ph = g.cfg.squareSize;
+        if (pw <= 0)
+        {
+            const int sw = std::max(1, GetSystemMetrics(SM_CXSCREEN)), sh = std::max(1, GetSystemMetrics(SM_CYSCREEN));
+            auto r14 = [](float v) { return std::max(14, (int)std::lround(v / 14.0f) * 14); };
+            if (sw >= sh) { pw = r14((float)g.cfg.depthWidth); ph = r14((float)g.cfg.depthWidth * sh / sw); }
+            else          { ph = r14((float)g.cfg.depthWidth); pw = r14((float)g.cfg.depthWidth * sw / sh); }
+        }
+        g.depth.Prewarm(pw, ph);
         return true;
+    }
+
+    // After settings changed as a whole (a game's own settings, a preset, the
+    // file reloaded): redo what needs more than a redraw.
+    void SettingsChanged(const Config& old)
+    {
+        g.depth.SetTuning(g.cfg.depthCurve, g.cfg.temporal);
+        if (Lower(old.depthModel) != Lower(g.cfg.depthModel) || old.v3Size != g.cfg.v3Size || old.depthSquare != g.cfg.depthSquare ||
+            old.depthNorm != g.cfg.depthNorm || old.depthOutput != g.cfg.depthOutput)
+        {
+            if (StartDepth()) Log("Depth: now %s", Narrow(g.modelLabel).c_str());   // a different model or size: load it afresh
+        }
+        else if (old.depthWidth != g.cfg.depthWidth)
+            g.depth.ResetHistory();
+        if (old.keyboardHook != g.cfg.keyboardHook) SetKeyboardHook(g.cfg.keyboardHook);
+        g.sr.SetLatency(g.cfg.srLatency);
+        g.sliders.Refresh();
+        UpdateTooltip();
+    }
+
+    // The settings for this game (program name), or the main ones ("" or a
+    // game without its own).
+    void UseSettingsFor(const std::wstring& exe)
+    {
+        const Config old = g.cfg;
+        Config next = g.base;
+        const auto it = exe.empty() ? g.base.profiles.end() : g.base.profiles.find(exe);
+        const std::wstring was = g.profile;
+        g.profile = it != g.base.profiles.end() ? exe : std::wstring();
+        if (!g.profile.empty()) next.ApplyProfile(it->second);
+        next.squareSize = old.squareSize;
+        next.halfWidthEyes = old.halfWidthEyes;
+        g.cfg = next;
+        if (g.profile != was)
+            Log(g.profile.empty() ? "Settings: the main ones" : "Settings: %s's own", Narrow(g.profile).c_str());
+        SettingsChanged(old);
     }
 
     void SwitchModel(const wchar_t* which)
     {
         if (Lower(g.cfg.depthModel) == which) return;
         g.cfg.depthModel = which;
-        g.cfg.Save(g.cfgPath);
+        SaveSettings();
         if (StartDepth()) Notify(L"Switching to " + g.modelLabel + L" (takes a few seconds)");
     }
 
-    void ReloadSettings()
+    void ReloadSettings(bool quiet = false)
     {
         const Config old = g.cfg;
-        g.cfg = Config{};
-        g.cfg.Load(g.cfgPath);
-        g.cfg.squareSize = old.squareSize;
-        g.depth.SetTuning(g.cfg.depthCurve, g.cfg.temporal);
+        Config fresh;
+        fresh.Load(g.cfgPath);
+        g.base = fresh;
+        StampSettings();
         if (!g.renderer.LoadShaders(g.shaderPath))
             Notify(L"Shader error (kept the old shaders):\n" + Widen(g.renderer.ShaderError()).substr(0, 200), true);
-        if (Lower(old.depthModel) != Lower(g.cfg.depthModel) || old.v3Size != g.cfg.v3Size || old.depthSquare != g.cfg.depthSquare ||
-            old.depthNorm != g.cfg.depthNorm || old.depthOutput != g.cfg.depthOutput)
-            StartDepth();   // a different model or size: load it afresh
-        else if (old.depthWidth != g.cfg.depthWidth)
-            g.depth.ResetHistory();
-        if (old.output != g.cfg.output && g.active) { HWND t = g.target; Stop3D(nullptr); Start3D(t); }
-        if (old.keyboardHook != g.cfg.keyboardHook) SetKeyboardHook(g.cfg.keyboardHook);
-        Notify(L"Settings reloaded");
-        UpdateTooltip();
+        UseSettingsFor(g.profile);   // the game's own settings again (they may have changed too)
+        if (old.output != g.cfg.output && g.active) { HWND t = g.target; Stop3D(nullptr, true); Start3D(t); }
+        Notify(quiet ? L"Settings file changed: reloaded it" : L"Settings reloaded");
+    }
+
+    // Three ready-made balances of quality and speed. Saved like any other
+    // change: into the game's own settings if it has some.
+    void ApplyPreset(int preset)
+    {
+        const Config old = g.cfg;
+        auto have = [](const wchar_t* key) { const ModelInfo* m = FindModel(key); return m && FileExists(ModelPath(*m)); };
+        const wchar_t* name = L"";
+        switch (preset)
+        {
+        case kQuality:
+            g.cfg.depthModel = have(L"v3") ? L"v3" : L"v2large";
+            g.cfg.v3Size = 518; g.cfg.depthMaxRate = 0; g.cfg.renderScale = 1.0f; g.cfg.steps = 48;
+            name = L"Quality";
+            break;
+        case kBalanced:
+            g.cfg.depthModel = have(L"v3") ? L"v3" : L"v2base";
+            g.cfg.v3Size = 364; g.cfg.depthMaxRate = 30; g.cfg.renderScale = 1.0f; g.cfg.steps = 32;
+            name = L"Balanced";
+            break;
+        default:
+            g.cfg.depthModel = have(L"v3small") ? L"v3small" : have(L"yolo26n") ? L"yolo26n" : L"v2";
+            g.cfg.depthMaxRate = 30; g.cfg.renderScale = 0.75f; g.cfg.steps = 24;
+            name = L"Performance";
+            break;
+        }
+        if (!have(g.cfg.depthModel.c_str()) && g.cfg.depthModel != L"v2") g.cfg.depthModel = L"v2";
+        SaveSettings();
+        SettingsChanged(old);
+        Notify(std::wstring(name) + L": " + g.modelLabel +
+               (g.profile.empty() ? L"" : L"\n(saved for this game)"));
     }
 
     // Ctrl+Alt+3: 3D on the window in front; again on the same window: off;
@@ -520,6 +676,7 @@ namespace
     {
         HMENU m = CreatePopupMenu();
         AppendMenuW(m, MF_STRING, ID_SLIDERS, L"3D sliders...\tCtrl+Alt+A");
+        AppendMenuW(m, MF_STRING | (g.stats.Visible() ? MF_CHECKED : 0), ID_STATS, L"Stats window\tCtrl+Alt+I");
         if (g.active) AppendMenuW(m, MF_STRING, ID_STOP, (L"Stop 3D on \"" + WindowTitle(g.target).substr(0, 40) + L"\"").c_str());
         else
         {
@@ -549,15 +706,33 @@ namespace
             AppendMenuW(rates, MF_STRING | (g.cfg.depthMaxRate == kRates[i] ? MF_CHECKED : 0), ID_RATE_FIRST + (UINT)i, text.c_str());
         }
         AppendMenuW(m, MF_POPUP, (UINT_PTR)rates, L"Depth updates");
+        HMENU presets = CreatePopupMenu();
+        AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kQuality, L"Quality (best depth, most GPU)");
+        AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kBalanced, L"Balanced");
+        AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kPerformance, L"Performance (most frame rate for the game)");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)presets, L"Quality / speed preset");
         HMENU outs = CreatePopupMenu();
         const bool wantDirect = g.cfg.output == L"direct";
         AppendMenuW(outs, MF_STRING | (wantDirect ? MF_CHECKED : 0), ID_OUT_DIRECT, L"Built-in (no Stereo Loom needed)");
         AppendMenuW(outs, MF_STRING | (wantDirect ? 0 : MF_CHECKED), ID_OUT_LOOM, L"Stereo Loom");
+        AppendMenuW(outs, MF_SEPARATOR, 0, nullptr);
+        const wchar_t* lat[3] = { L"Eye tracking: snappiest (1 refresh ahead)", L"Eye tracking: Leia's usual (2 ahead)",
+                                  L"Eye tracking: smoothest (3 ahead)" };
+        for (int i = 1; i <= 3; ++i)
+            AppendMenuW(outs, MF_STRING | (g.cfg.srLatency == i ? MF_CHECKED : 0) | (wantDirect ? 0 : MF_GRAYED),
+                        ID_LATENCY_FIRST + i, lat[i - 1]);
         AppendMenuW(m, MF_POPUP, (UINT_PTR)outs, L"3D output");
         if (g.active)
             AppendMenuW(m, MF_STRING | (g.sbs ? MF_CHECKED : 0), ID_SBS, L"This window shows side-by-side 3D (game or video)");
         else
             AppendMenuW(m, MF_STRING | (g.sbsNext ? MF_CHECKED : 0), ID_SBS, L"The next window I start is side-by-side 3D (game or video)");
+        if (g.active && !IsNotAGame(g.target))
+        {
+            const std::wstring exe = ExeName(g.target);
+            if (!exe.empty())
+                AppendMenuW(m, MF_STRING | (g.profile.empty() ? 0 : MF_CHECKED), ID_PROFILE,
+                            (L"Remember these settings for this game (" + exe + L")").c_str());
+        }
         AppendMenuW(m, MF_STRING | (g.cfg.keyboardHook ? MF_CHECKED : 0), ID_KBHOOK,
                     L"Hotkeys work in every game (turn off for strict anti-cheat)");
         AppendMenuW(m, MF_STRING | (g.cfg.gameDepth ? MF_CHECKED : 0), ID_GAME_DEPTH,
@@ -595,6 +770,36 @@ namespace
         case ID_SETTINGS:    ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g.cfgPath + L"\"").c_str(), nullptr, SW_SHOWNORMAL); break;
         case ID_RELOAD:      ReloadSettings(); break;
         case ID_SLIDERS:     ShowSliders(); break;
+        case ID_STATS:       ToggleStats(); break;
+        case ID_PROFILE:
+        {
+            if (!g.active) break;
+            const std::wstring exe = ExeName(g.target);
+            if (exe.empty()) break;
+            if (g.profile.empty())
+            {
+                // From now on this game keeps its own settings: what's in use now.
+                g.cfg.sideBySide = g.sbs;
+                Config::Profile p = g.cfg.CaptureProfile();
+                p[L"auto_start"] = L"true";
+                g.base.profiles[exe] = p;
+                g.cfg.profiles = g.base.profiles;
+                g.profile = exe;
+                SaveSettings();
+                Notify(L"This game now has its own settings (" + exe + L").\nChanges you make while it's on are kept for it, and 3D starts on it by itself.");
+            }
+            else
+            {
+                g.base.profiles.erase(g.profile);
+                g.cfg.profiles = g.base.profiles;
+                if (!g.base.Save(g.cfgPath)) Log("Couldn't save the settings file");
+                StampSettings();
+                UseSettingsFor(L"");
+                g.sbs = IsSbsGame(g.cfg.sbsGames, g.target);
+                Notify(L"This game uses the main settings again.");
+            }
+            break;
+        }
         case ID_KBHOOK:
             g.cfg.keyboardHook = !g.cfg.keyboardHook;
             SaveSettings();
@@ -609,7 +814,12 @@ namespace
                 if (g.sbsNext) Notify(L"The next window you start 3D on is treated as side-by-side 3D.\nFor a video: make it fullscreen, then start 3D on it.");
                 break;
             }
-            if (IsNotAGame(g.target) || g.sbsSession)
+            if (!g.profile.empty() && !g.sbsSession)
+            {
+                g.sbs = !g.sbs;   // kept in the game's own settings
+                SaveSettings();
+            }
+            else if (IsNotAGame(g.target) || g.sbsSession)
             {
                 // Browsers and video players: just for now. Their titles change
                 // with every video, so there's nothing worth remembering.
@@ -659,6 +869,14 @@ namespace
         default:
             if (id >= ID_MODEL_FIRST && id < ID_MODEL_FIRST + sizeof(kModels) / sizeof(kModels[0]))
                 SwitchModel(kModels[id - ID_MODEL_FIRST].key);
+            else if (id >= ID_PRESET_FIRST && id < ID_PRESET_FIRST + kPresetCount)
+                ApplyPreset((int)(id - ID_PRESET_FIRST));
+            else if (id > ID_LATENCY_FIRST && id <= ID_LATENCY_FIRST + 3)
+            {
+                g.cfg.srLatency = (int)(id - ID_LATENCY_FIRST);
+                g.sr.SetLatency(g.cfg.srLatency);
+                SaveSettings();
+            }
             else if (id >= ID_RATE_FIRST && id < ID_RATE_FIRST + sizeof(kRates) / sizeof(kRates[0]))
             {
                 g.cfg.depthMaxRate = kRates[id - ID_RATE_FIRST];
@@ -683,6 +901,7 @@ namespace
         case HK_SHOW_DEPTH:  g.showDepth = !g.showDepth; break;
         case HK_QUIT:        g.running = false; break;
         case HK_SLIDERS:     ShowSliders(); break;
+        case HK_STATS:       ToggleStats(); break;
         case HK_GAME_NEAR:   g.cfg.gameDepthScale = std::max(0.001f, g.cfg.gameDepthScale / 1.25f); SaveSettings(); break;
         case HK_GAME_FAR:    g.cfg.gameDepthScale = std::min(10.0f, g.cfg.gameDepthScale * 1.25f); SaveSettings(); break;
         }
@@ -729,6 +948,7 @@ namespace
             { HK_GAME_NEAR,  MOD_CONTROL | MOD_ALT,                VK_PRIOR, "Ctrl+Alt+PgUp" },
             { HK_GAME_FAR,   MOD_CONTROL | MOD_ALT,                VK_NEXT,  "Ctrl+Alt+PgDn" },
             { HK_SLIDERS,    MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'A',      "Ctrl+Alt+A" },
+            { HK_STATS,      MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'I',      "Ctrl+Alt+I" },
     };
 
     // Some games (DOOM: The Dark Ages among them) switch off other programs'
@@ -819,7 +1039,7 @@ namespace
         while (GetAncestor(top, GA_ROOT) != top) top = GetAncestor(top, GA_ROOT);
         for (HWND w = GetWindow(top, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
         {
-            if (w == g.hwnd || w == g.anchor || w == g.sr.Window() || w == g.sliders.Window()) continue;
+            if (w == g.hwnd || w == g.anchor || w == g.sr.Window() || w == g.sliders.Window() || w == g.stats.Window()) continue;
             if (!IsWindowVisible(w) || IsIconic(w)) continue;
             BOOL cloaked = FALSE;
             DwmGetWindowAttribute(w, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
@@ -833,6 +1053,31 @@ namespace
             if (area * 20 > gameArea) { g_coveredBy = w; return true; }   // more than 5% of the game hidden
         }
         return false;
+    }
+
+    // The graphics driver reset (a crash in a game, a driver update) or the card
+    // was removed: everything on the old device is gone. Make it all again and
+    // carry on, instead of the 3D silently stopping until StereoForge restarts.
+    void RecoverDevice()
+    {
+        const HRESULT why = g.renderer.Device() ? g.renderer.Device()->GetDeviceRemovedReason() : E_FAIL;
+        Log("Graphics device lost (0x%08lX): starting it again", (unsigned long)why);
+        const HWND t = g.target;
+        const bool was = g.active;
+        Stop3D(nullptr, true);
+        g.sr.Shutdown();
+        g.renderer.~Renderer();
+        new (&g.renderer) Renderer();
+        Sleep(500);   // give the driver a moment to come back
+        if (!g.renderer.Init(g.cfg.gpuIndex) || !g.renderer.LoadShaders(g.shaderPath))
+        {
+            Notify(L"The graphics driver reset and StereoForge couldn't start it again. Restart StereoForge.", true);
+            g.running = false;
+            return;
+        }
+        StartDepth();   // the AI model's GPU session went with it
+        if (was && IsWindow(t)) Start3D(t);
+        Notify(L"The graphics driver reset. 3D is back on.");
     }
 
     // The built-in weave, redone at every screen refresh (not only when the game
@@ -851,7 +1096,7 @@ namespace
         DWORD fgPid = 0, gamePid = 0;
         if (fg) GetWindowThreadProcessId(fg, &fgPid);
         GetWindowThreadProcessId(g.target, &gamePid);
-        bool front = fg == g.target || fg == g.hwnd || (fg && fg == g.sliders.Window()) ||
+        bool front = fg == g.target || fg == g.hwnd || (fg && fg == g.sliders.Window()) || (fg && fg == g.stats.Window()) ||
                      (fg && fg == g.sr.Window()) || (fgPid && fgPid == gamePid);
         // Windows' own stand-in while the focus changes hands ("ForegroundStaging",
         // which some fullscreen games leave in front for good after a click), or
@@ -955,7 +1200,11 @@ namespace
         tex->Release();
         g.capture.ReleaseFrame();
 
-        if (!ok) return;
+        if (!ok)
+        {
+            if (g.renderer.DeviceLost()) RecoverDevice();
+            return;
+        }
         if (g.direct)
         {
             g.directFrame = true;   // a new picture: shown at the next screen refresh
@@ -1002,7 +1251,7 @@ namespace
             g.anchorTick = now;
             ShowAnchor(g.target);
         }
-        if (now - g.fpsTick >= 2000)
+        if (now - g.fpsTick >= 1000)
         {
             const float secs = (float)(now - g.fpsTick) / 1000.0f;
             const unsigned results = g.depth.Results();
@@ -1015,10 +1264,46 @@ namespace
             g.weaves = 0;
             g.frames = 0;
             g.fpsTick = now;
-            Log("  per frame: StereoForge %.1f ms; weave + show %.1f ms, %.0f times/s", perRender, perShow, weaveRate);
-            if (g.sbs) Log("%.0f fps, the game's own side-by-side 3D", g.fps);
-            else if (g.gameDepth.Live()) Log("%.0f fps, game depth", g.fps);
-            else Log("%.0f fps, depth %.0f updates/s, depth model %.1f ms", g.fps, depthRate, g.depth.AverageMs());
+            if (++g.statTicks % 2 == 0)
+            {
+                Log("  per frame: StereoForge %.1f ms; weave + show %.1f ms, %.0f times/s", perRender, perShow, weaveRate);
+                if (g.sbs) Log("%.0f fps, the game's own side-by-side 3D", g.fps);
+                else if (g.gameDepth.Live()) Log("%.0f fps, game depth", g.fps);
+                else Log("%.0f fps, depth %.0f updates/s, depth model %.1f ms", g.fps, depthRate, g.depth.AverageMs());
+            }
+            if (g.stats.Visible())
+            {
+                wchar_t t[1200], outLine[200];
+                if (g.direct)
+                    swprintf_s(outLine, L"built-in, %u x %u per eye\n         woven %.0f times/s, %.1f ms each%ls",
+                               g.renderer.EyeWidth(), g.renderer.EyeHeight(), weaveRate, perShow,
+                               g.directShown ? L"" : L" (stepped aside)");
+                else wcscpy_s(outLine, L"Stereo Loom");
+                const std::wstring exe = ExeName(g.target);
+                std::wstring depthLine;
+                wchar_t d[200];
+                if (g.sbs) depthLine = L"the game's own side-by-side 3D (no depth needed)";
+                else if (g.gameDepth.Live()) depthLine = L"the game's own (ReShade add-on), exact";
+                else
+                {
+                    swprintf_s(d, L"AI, %ls\n         %.0f updates/s, model %.1f ms each", g.modelLabel.c_str(), depthRate, g.depth.AverageMs());
+                    depthLine = d;
+                }
+                swprintf_s(t,
+                    L"Game:    %ls\n"
+                    L"Program: %ls%ls\n"
+                    L"Game frames: %.0f a second\n"
+                    L"Depth:   %ls\n"
+                    L"StereoForge per frame: %.1f ms\n"
+                    L"Output:  %ls\n"
+                    L"3D: depth %.2f%%, pop-out %.0f%%, close-up %.0f%%",
+                    WindowTitle(g.target).substr(0, 44).c_str(),
+                    exe.c_str(), g.profile.empty() ? L" (main settings)" : L" (its own settings)",
+                    g.fps, depthLine.c_str(), perRender,
+                    outLine,
+                    g.cfg.strength * 100.0f, (1.0f - g.cfg.convergence) * 100.0f, g.cfg.gunPop * 100.0f);
+                g.stats.SetText(t);
+            }
             UpdateTooltip();
         }
     }
@@ -1036,40 +1321,61 @@ namespace
     }
 }
 
-// If StereoForge crashes, say where in the log, so it can be fixed.
-static std::string ModuleOf(uintptr_t a)
+// If StereoForge crashes, say where in the log, so it can be fixed. This runs
+// in a broken program, so it does as little as possible: no heap, no locks,
+// just plain writes to the log file through a handle opened at start-up.
+static HANDLE g_crashLog = INVALID_HANDLE_VALUE;
+
+static void CrashWrite(const char* fmt, ...)
 {
-    HMODULE mod = nullptr;
-    wchar_t name[MAX_PATH] = L"?";
-    char buf[MAX_PATH + 40];
-    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCWSTR>(a), &mod) && mod)
-    {
-        GetModuleFileNameW(mod, name, MAX_PATH);
-        std::wstring n(name);
-        const size_t slash = n.find_last_of(L"\\/");
-        if (slash != std::wstring::npos) n = n.substr(slash + 1);
-        snprintf(buf, sizeof(buf), "%s+0x%llx", Narrow(n).c_str(), (unsigned long long)(a - (uintptr_t)mod));
-        return buf;
-    }
-    return {};
+    if (g_crashLog == INVALID_HANDLE_VALUE) return;
+    char line[1100];   // wvsprintfA writes at most 1024
+    va_list ap;
+    va_start(ap, fmt);
+    int n = wvsprintfA(line, fmt, ap);   // user32's formatter: no C runtime locks
+    va_end(ap);
+    if (n < 0) return;
+    if (n > (int)sizeof(line) - 3) n = (int)sizeof(line) - 3;
+    line[n++] = '\r';
+    line[n++] = '\n';
+    DWORD w = 0;
+    WriteFile(g_crashLog, line, (DWORD)n, &w, nullptr);
 }
 
-// If StereoForge crashes, say where in the log, so it can be fixed.
+// "module.dll+0x1234" for an address, into buf.
+static void ModuleOf(uintptr_t a, char* buf, size_t size)
+{
+    buf[0] = 0;
+    HMODULE mod = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(a), &mod) || !mod)
+        return;
+    char path[MAX_PATH] = "?";
+    GetModuleFileNameA(mod, path, MAX_PATH);
+    const char* name = path;
+    for (const char* c = path; *c; ++c) if (*c == '\\' || *c == '/') name = c + 1;
+    const unsigned long long off = (unsigned long long)(a - (uintptr_t)mod);
+    wsprintfA(buf, "%s+0x%08lx%08lx", name, (unsigned long)(off >> 32), (unsigned long)(off & 0xFFFFFFFF));
+    (void)size;
+}
+
 static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep)
 {
+    char where[MAX_PATH + 40];
     const uintptr_t addr = (uintptr_t)ep->ExceptionRecord->ExceptionAddress;
-    std::string where = ModuleOf(addr);
-    Log("CRASH: exception 0x%08lX at %p %s, thread %lu", ep->ExceptionRecord->ExceptionCode, (void*)addr,
-        where.empty() ? "(not in any module)" : where.c_str(), GetCurrentThreadId());
+    ModuleOf(addr, where, sizeof(where));
+    CrashWrite("CRASH: exception 0x%08lX at %s, thread %lu", ep->ExceptionRecord->ExceptionCode,
+               where[0] ? where : "(not in any module)", GetCurrentThreadId());
     if (ep->ExceptionRecord->NumberParameters >= 2)
-        Log("CRASH: %s address %p", ep->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
-            (void*)ep->ExceptionRecord->ExceptionInformation[1]);
+        CrashWrite("CRASH: %s address 0x%08lx%08lx", ep->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
+                   (unsigned long)((unsigned long long)ep->ExceptionRecord->ExceptionInformation[1] >> 32),
+                   (unsigned long)(ep->ExceptionRecord->ExceptionInformation[1] & 0xFFFFFFFF));
     // The real chain of calls that led here, unwound frame by frame.
     CONTEXT c = *ep->ContextRecord;
     for (int frame = 0; frame < 40 && c.Rip; ++frame)
     {
-        Log("CRASH:   call[%d] %s", frame, ModuleOf((uintptr_t)c.Rip).c_str());
+        ModuleOf((uintptr_t)c.Rip, where, sizeof(where));
+        CrashWrite("CRASH:   call[%d] %s", frame, where);
         DWORD64 base = 0;
         PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Rip, &base, nullptr);
         if (!fn)
@@ -1084,7 +1390,7 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep)
         DWORD64 establisher = 0;
         RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, fn, &c, &handlerData, &establisher, nullptr);
     }
-    // And what else is the window's thread doing: which StereoForge code is anywhere on the stack.
+    // And which StereoForge code is anywhere on the stack.
     const uintptr_t* sp = reinterpret_cast<const uintptr_t*>(ep->ContextRecord->Rsp);
     HMODULE self = GetModuleHandleW(nullptr);
     int found = 0;
@@ -1095,8 +1401,13 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep)
         HMODULE mod = nullptr;
         if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                reinterpret_cast<LPCWSTR>(sp[i]), &mod) && mod == self)
-        { Log("CRASH:   StereoForge stack[%d] %s", i, ModuleOf(sp[i]).c_str()); ++found; }
+        {
+            ModuleOf(sp[i], where, sizeof(where));
+            CrashWrite("CRASH:   StereoForge stack[%d] %s", i, where);
+            ++found;
+        }
     }
+    FlushFileBuffers(g_crashLog);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -1118,10 +1429,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.logPath = g.dir + L"\\StereoForge.log";
     g.shaderPath = g.dir + L"\\shaders\\stereo.hlsl";
     LogInit(g.logPath);
-    Log("StereoForge starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    g_crashLog = CreateFileW(g.logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    Log("StereoForge v26 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
-    if (!g.cfg.Load(g.cfgPath)) Log("No settings file yet; using defaults");
-    g.cfg.Save(g.cfgPath);   // write it out with comments, so it is easy to edit
+    if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
+    if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
+    StampSettings();
+    g.cfg = g.base;
+    Log("Settings: %u game%s with their own settings", (unsigned)g.base.profiles.size(), g.base.profiles.size() == 1 ? "" : "s");
+    g.sr.SetLatency(g.cfg.srLatency);
 
     // A hidden window: it receives the hotkeys and the tray icon's clicks.
     WNDCLASSEXW wc{};
@@ -1167,6 +1484,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         Notify(L"Running on " + g.renderer.AdapterName() + L" with " + g.modelLabel +
                L".\nStart the game; 3D starts by itself, or press Ctrl+Alt+3 on the game.");
     UpdateTooltip();
+    if (g.cfg.showStats) g.stats.Show(inst, nullptr, [] { g.cfg.showStats = false; SaveSettings(); });
 
     while (g.running)
     {
@@ -1186,6 +1504,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         }
         if (!g.running) break;
 
+        // The settings file edited by hand (in Notepad...): use it straight away,
+        // so a later hotkey or slider doesn't save over the edit.
+        if (GetTickCount() - g.stampCheck >= 1000)
+        {
+            g.stampCheck = GetTickCount();
+            WIN32_FILE_ATTRIBUTE_DATA fa{};
+            if (GetFileAttributesExW(g.cfgPath.c_str(), GetFileExInfoStandard, &fa) &&
+                CompareFileTime(&fa.ftLastWriteTime, &g.cfgStamp) != 0)
+            {
+                Log("The settings file was changed outside StereoForge: reloading it");
+                ReloadSettings(true);
+            }
+            if (g.renderer.DeviceLost()) RecoverDevice();
+        }
+
         if (g.active)
         {
             Tick();
@@ -1200,7 +1533,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         {
             g.delayedStart = 0;
             HWND fg = GetForegroundWindow();
-            if (fg && fg != g.hwnd && fg != g.sliders.Window())
+            if (fg && fg != g.hwnd && fg != g.sliders.Window() && fg != g.stats.Window())
             {
                 if (g.active) Stop3D(nullptr);
                 Start3D(fg);

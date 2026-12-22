@@ -6,9 +6,9 @@ ORT_INCLUDE=${ORT_INCLUDE:?set ORT_INCLUDE}
 CXX="x86_64-w64-mingw32-g++-posix -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-unknown-pragmas -Wno-cast-function-type"
 DEFS="-DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00"
 mkdir -p obj
-for f in config renderer depth main capture sr_direct gamedepth sliders; do
+for f in config renderer depth main capture sr_direct gamedepth sliders stats; do
   $CXX $DEFS -Isrc -isystem "$ORT_INCLUDE" -c src/$f.cpp -o obj/$f.o
 done
 x86_64-w64-mingw32-windres src/app.rc -O coff -o obj/app.res.o
 x86_64-w64-mingw32-g++-posix -o StereoForge.exe obj/*.o -municode -mwindows -static -static-libgcc -static-libstdc++ \
-  -ld3d11 -ldxgi -ld3dcompiler_47 -ldcomp -lruntimeobject -lole32 -luuid -luser32 -lshell32 -ldwmapi -lcomctl32
+  -ld3d11 -ldxgi -ld3dcompiler_47 -ldcomp -lruntimeobject -lole32 -luuid -luser32 -lshell32 -ldwmapi -lcomctl32 -lversion
