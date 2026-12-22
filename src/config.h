@@ -13,7 +13,7 @@ struct Config
     // Depth model: "v3" (Depth Anything 3 Mono Large), "v3base", "v3small", "v2large", "v2base",
     // "v2" (Depth Anything V2 Small), "yolo26n" / "yolo26s" (Ultralytics YOLO26 depth),
     // or a path to another .onnx file (relative to StereoForge.exe's folder).
-    std::wstring depthModel = L"v3";
+    std::wstring depthModel = L"zipdepthhd";   // ZipDepth HD: fast, sharp edges, MIT (in the release zip)
     int   v3Size      = 364;      // V3 input size: 252, 364, 518, 728 or 1036 (bigger = finer, slower)
     int   depthWidth  = 518;      // V2 / other models: input width (multiple of 14)
     int   depthSquare = 0;        // other models: square input of this size (0 = keep the picture's shape)

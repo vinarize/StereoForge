@@ -9,7 +9,7 @@ game window --> StereoForge (AI depth + 3D views + eye-tracked weave, all on the
 
 - **Captures the game window directly on the GPU.** StereoForge never takes focus, so your
   controller, keyboard and mouse keep going to the game.
-- **AI depth (Depth Anything 3 or V2, ZipDepth, or YOLO26 depth)** runs on the GPU through DirectML, in
+- **AI depth (ZipDepth HD by default; also Depth Anything 3 or V2, ZipDepth, or YOLO26 depth)** runs on the GPU through DirectML, in
   its own thread, so the picture never waits for it. The model is warmed up when StereoForge
   starts, so the first game doesn't stall.
 - **Or the game's own exact depth**, through the StereoForge ReShade add-on (DirectX 11, 12 and Vulkan).
