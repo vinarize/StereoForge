@@ -59,6 +59,16 @@ struct Config
     // AI depth: bands kept flat at the screen (fractions of the picture height),
     // for subtitles, health bars and other HUD along the top or bottom edge.
     float flatTop = 0.0f, flatBottom = 0.0f;
+    // Boxes kept flat at the screen (crosshair, minimap, health...), each
+    // "x,y,w,h" as fractions of the picture, ";" between, up to 8.
+    std::wstring flatRects;
+    struct Rect { float x, y, w, h; };
+    std::vector<Rect> FlatRectList() const;
+    static std::wstring RectText(const std::vector<Rect>& rects);
+
+    // After this many minutes with 3D off, the depth model is unloaded to free
+    // graphics memory (0 = never). It's loaded and warmed up again for the next game.
+    int idleUnloadMinutes = 10;
 
     // Built-in output: how many refreshes ahead the eye tracking predicts.
     // 1 = snappiest, 2 = Leia's usual, 3 = smoothest on slow frame rates.

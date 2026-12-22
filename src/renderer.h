@@ -42,6 +42,13 @@ public:
 
     void ReleaseFrameResources();
 
+    // Saves the last side-by-side picture as <base>_3d.png and its depth map
+    // as <base>_depth.png. False (with the reason) if there's nothing to save.
+    bool SaveFrame(const std::wstring& base, std::string& error);
+    // Draws a side-by-side test pattern (no game needed): squares behind, at
+    // and in front of the screen, and an L / R mark for each eye.
+    bool DrawTestPattern(UINT eyeW, UINT eyeH, float strength, bool swapEyes);
+
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
 

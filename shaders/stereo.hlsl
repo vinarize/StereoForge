@@ -21,7 +21,22 @@ cbuffer Params : register(b0)
     float  nearRange;    // AI depth: how much of the depth range counts as near
     float  flatTop;      // AI depth: band along the top kept flat at the screen (fraction of the height)
     float  flatBottom;   // AI depth: the same along the bottom (subtitles, HUD)
+    float4 flatRects[8]; // boxes kept flat at the screen: x, y, width, height (fractions of the picture)
+    int    rectCount;
+    float3 padding;
 };
+
+// Inside one of the boxes kept flat (crosshair, minimap, health...)?
+bool InFlatRect(float2 uv)
+{
+    bool inside = false;
+    [unroll] for (int k = 0; k < 8; k++)
+    {
+        float4 r = flatRects[k];
+        if (k < rectCount && uv.x >= r.x && uv.y >= r.y && uv.x <= r.x + r.z && uv.y <= r.y + r.w) inside = true;
+    }
+    return inside;
+}
 
 SamplerState linClamp   : register(s0);
 SamplerState pointClamp : register(s1);
@@ -98,7 +113,7 @@ float PSUpsample(VSOut i) : SV_Target
     // come further out than the rest.
     n += nearPop * smoothstep(1.0 - nearRange, 1.0, n);
     // Bands for subtitles and HUD: flat, at the screen.
-    if (i.uv.y < flatTop || i.uv.y > 1.0 - flatBottom) n = convergence;
+    if (i.uv.y < flatTop || i.uv.y > 1.0 - flatBottom || InFlatRect(i.uv)) n = convergence;
     return n;
 }
 
@@ -121,7 +136,9 @@ float4 PSStereo(VSOut i) : SV_Target
     if (showDepth != 0)
     {
         float n = depthTex.SampleLevel(linClamp, uv, 0) * hasDepth;
-        return float4(n, n, n, 1.0);
+        // What's kept flat on purpose shows tinted blue, so the boxes are easy to place.
+        bool flat = InFlatRect(uv) || uv.y < flatTop || uv.y > 1.0 - flatBottom;
+        return flat ? float4(n * 0.5, n * 0.6, 0.35 + n * 0.5, 1.0) : float4(n, n, n, 1.0);
     }
     if (hasDepth < 0.5 || strength <= 0.0)
         return float4(srcColor.SampleLevel(linClamp, uv, 0).rgb, 1.0);
@@ -191,7 +208,7 @@ float PSGameDepth(VSOut i) : SV_Target
     // The add-on marks HUD pixels (menus, subtitles, crosshair) with -1: they
     // sit exactly at the screen, with no shift, instead of taking on the depth
     // of whatever is behind them.
-    if (d < -0.5) return convergence;
+    if (d < -0.5 || InFlatRect(i.uv)) return convergence;
     float c = max(gameScale, 1e-4);
     float farN = c / (1.0 + c);
     float n = pow(saturate((c / (d + c) - farN) / (1.0 - farN)), depthCurve);

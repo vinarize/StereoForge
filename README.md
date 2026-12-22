@@ -86,6 +86,8 @@ Check with **Ctrl+Alt+D** (depth view): near things should be white, far things 
 | Ctrl+Alt+D | show the depth map (white = near) |
 | Ctrl+Alt+A | 3D sliders window |
 | Ctrl+Alt+I | stats window |
+| Ctrl+Alt+P | save this frame: the 3D picture and depth map as PNGs (tray > Open the saved frames folder) |
+| Ctrl+Alt+T | 3D test pattern, no game needed |
 | Ctrl+Alt+PgUp / PgDn | game depth: more depth up close / in the distance |
 | Ctrl+Alt+Q | quit StereoForge |
 
@@ -114,6 +116,25 @@ They're kept at the end of the settings file as `[game: program.exe]` sections, 
 - **Ctrl+Alt+I** opens a small stats window: frame rate, depth updates and model time, StereoForge's
   time per frame, the weave rate, and what's in use. With a second monitor it opens there, because
   flat text on the Odyssey's 3D lens is hard to read.
+
+## Test pattern, saved frames and HUD boxes
+
+- **Ctrl+Alt+T** shows a 3D test pattern on the screen the mouse is on: a blue square behind the
+  screen, green at it, red in front, and an L that only your left eye should see (R for the right).
+  If the letters are the wrong way round, swap eyes (Ctrl+Alt+S). Depth changes show at once.
+- **Ctrl+Alt+P** saves what StereoForge is showing (the side-by-side picture and the depth map) in
+  the `captures` folder. Handy for showing a problem.
+- Tray menu > **Keep HUD boxes flat**: ready-made boxes (crosshair, corners) that stay at the screen
+  instead of taking on odd depth. Your own go in `flat_rects`. The depth view shows them in blue.
+
+## Saving power
+
+- When the 3D steps aside (another window in front) or the game is minimised, StereoForge stops
+  its 3D work until you're back in the game.
+- After `idle_unload_minutes` (10) with 3D off, the depth model is unloaded to free graphics memory;
+  it's loaded and warmed up again when 3D next starts.
+- Games with anti-cheat (Easy Anti-Cheat, BattlEye, EA Javelin, Vanguard, FACEIT) are spotted, and the
+  keyboard hook is left off while they're on.
 
 ## Settings
 

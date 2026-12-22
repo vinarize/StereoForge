@@ -11,4 +11,4 @@ for f in config renderer depth main capture sr_direct gamedepth sliders stats; d
 done
 x86_64-w64-mingw32-windres src/app.rc -O coff -o obj/app.res.o
 x86_64-w64-mingw32-g++-posix -o StereoForge.exe obj/*.o -municode -mwindows -static -static-libgcc -static-libstdc++ \
-  -ld3d11 -ldxgi -ld3dcompiler_47 -ldcomp -lruntimeobject -lole32 -luuid -luser32 -lshell32 -ldwmapi -lcomctl32 -lversion
+  -ld3d11 -ldxgi -ld3dcompiler_47 -ldcomp -lruntimeobject -lole32 -luuid -luser32 -lshell32 -ldwmapi -lcomctl32 -lversion -lwindowscodecs

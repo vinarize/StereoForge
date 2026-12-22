@@ -4,10 +4,12 @@
 
 #include <d3d11_4.h>   // ID3D11Multithread
 #include <d3dcompiler.h>
+#include <wincodec.h>
 #include <dxgi1_2.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace
 {
@@ -32,8 +34,11 @@ namespace
         float nearRange;
         float flatTop;
         float flatBottom;
+        float flatRects[8][4];
+        int   rectCount;
+        float padding[3];
     };
-    static_assert(sizeof(Params) == 80, "Params must match the shader's cbuffer");
+    static_assert(sizeof(Params) == 224, "Params must match the shader's cbuffer");
 
     int Round14(float v) { return std::max(14, (int)std::lround(v / 14.0f) * 14); }
 
@@ -366,6 +371,15 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     p.nearRange = cfg.nearRange;
     p.flatTop = m_gameLive ? 0.0f : cfg.flatTop;
     p.flatBottom = m_gameLive ? 0.0f : cfg.flatBottom;
+    {
+        const auto rects = cfg.FlatRectList();
+        p.rectCount = (int)std::min<size_t>(rects.size(), 8);
+        for (int k = 0; k < p.rectCount; ++k)
+        {
+            p.flatRects[k][0] = rects[k].x; p.flatRects[k][1] = rects[k].y;
+            p.flatRects[k][2] = rects[k].w; p.flatRects[k][3] = rects[k].h;
+        }
+    }
     memcpy(ms.pData, &p, sizeof(p));
     m_ctx->Unmap(m_cb.Get(), 0);
 }
@@ -550,5 +564,154 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     ID3D11RenderTargetView* noRtv = nullptr;
     m_ctx->OMSetRenderTargets(1, &noRtv, nullptr);
     m_ctx->Flush();   // let the receiver see the finished picture as soon as possible
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Saving a frame and the test pattern.
+
+namespace
+{
+    // A picture to PNG through Windows' own image library.
+    bool WritePng(const std::wstring& path, UINT w, UINT h, UINT stride, const BYTE* data, const GUID& format, std::string& error)
+    {
+        Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+        Microsoft::WRL::ComPtr<IWICStream> stream;
+        Microsoft::WRL::ComPtr<IWICBitmapEncoder> enc;
+        Microsoft::WRL::ComPtr<IWICBitmapFrameEncode> frame;
+        Microsoft::WRL::ComPtr<IPropertyBag2> props;
+        HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.GetAddressOf()));
+        if (SUCCEEDED(hr)) hr = factory->CreateStream(stream.GetAddressOf());
+        if (SUCCEEDED(hr)) hr = stream->InitializeFromFilename(path.c_str(), GENERIC_WRITE);
+        if (SUCCEEDED(hr)) hr = factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, enc.GetAddressOf());
+        if (SUCCEEDED(hr)) hr = enc->Initialize(stream.Get(), WICBitmapEncoderNoCache);
+        if (SUCCEEDED(hr)) hr = enc->CreateNewFrame(frame.GetAddressOf(), props.GetAddressOf());
+        if (SUCCEEDED(hr)) hr = frame->Initialize(props.Get());
+        if (SUCCEEDED(hr)) hr = frame->SetSize(w, h);
+        WICPixelFormatGUID pf = format;
+        if (SUCCEEDED(hr)) hr = frame->SetPixelFormat(&pf);
+        if (SUCCEEDED(hr) && pf != format) hr = E_FAIL;
+        if (SUCCEEDED(hr)) hr = frame->WritePixels(h, stride, stride * h, const_cast<BYTE*>(data));
+        if (SUCCEEDED(hr)) hr = frame->Commit();
+        if (SUCCEEDED(hr)) hr = enc->Commit();
+        if (FAILED(hr))
+        {
+            char b[64];
+            snprintf(b, sizeof(b), "couldn't write the PNG (0x%08lX)", (unsigned long)hr);
+            error = b;
+            return false;
+        }
+        return true;
+    }
+
+    float Half(uint16_t h)
+    {
+        const uint32_t sign = (h & 0x8000u) << 16, exp = (h >> 10) & 0x1F, man = h & 0x3FF;
+        uint32_t f;
+        if (exp == 0) { if (!man) f = sign; else { float v = std::ldexp((float)man, -24); return (h & 0x8000) ? -v : v; } }
+        else if (exp == 31) f = sign | 0x7F800000u | (man << 13);
+        else f = sign | ((exp + 112) << 23) | (man << 13);
+        float out;
+        memcpy(&out, &f, 4);
+        return out;
+    }
+}
+
+bool Renderer::SaveFrame(const std::wstring& base, std::string& error)
+{
+    if (!m_out) { error = "there's no 3D picture yet (start 3D on a game first)"; return false; }
+    auto readBack = [&](ID3D11Texture2D* tex, DXGI_FORMAT fmt, UINT& w, UINT& h, std::vector<BYTE>& px, UINT bpp) -> bool {
+        D3D11_TEXTURE2D_DESC d{};
+        tex->GetDesc(&d);
+        w = d.Width; h = d.Height;
+        ComPtr<ID3D11Texture2D> staging;
+        if (FAILED(MakeTexture(m_dev.Get(), w, h, fmt, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ, 0, staging.GetAddressOf())))
+            return false;
+        m_ctx->CopyResource(staging.Get(), tex);
+        D3D11_MAPPED_SUBRESOURCE ms{};
+        if (FAILED(m_ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &ms))) return false;
+        px.resize((size_t)w * h * bpp);
+        for (UINT y = 0; y < h; ++y) memcpy(&px[(size_t)y * w * bpp], (const BYTE*)ms.pData + (size_t)y * ms.RowPitch, (size_t)w * bpp);
+        m_ctx->Unmap(staging.Get(), 0);
+        return true;
+    };
+
+    UINT w = 0, h = 0;
+    std::vector<BYTE> px;
+    if (!readBack(m_out.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, w, h, px, 4)) { error = "couldn't read the 3D picture back"; return false; }
+    for (size_t i = 0; i < px.size(); i += 4) { std::swap(px[i], px[i + 2]); px[i + 3] = 255; }   // RGBA -> BGRA, opaque
+    if (!WritePng(base + L"_3d.png", w, h, w * 4, px.data(), GUID_WICPixelFormat32bppBGRA, error)) return false;
+
+    if (m_depthFull && (m_haveDepth || m_gameLive))
+    {
+        std::vector<BYTE> raw;
+        if (readBack(m_depthFull.Get(), DXGI_FORMAT_R16_FLOAT, w, h, raw, 2))
+        {
+            std::vector<BYTE> grey((size_t)w * h);
+            for (size_t i = 0; i < grey.size(); ++i)
+            {
+                uint16_t v;
+                memcpy(&v, &raw[i * 2], 2);
+                grey[i] = (BYTE)std::lround(std::clamp(Half(v), 0.0f, 1.0f) * 255.0f);
+            }
+            if (!WritePng(base + L"_depth.png", w, h, w, grey.data(), GUID_WICPixelFormat8bppGray, error)) return false;
+        }
+    }
+    return true;
+}
+
+bool Renderer::DrawTestPattern(UINT eyeW, UINT eyeH, float strength, bool swapEyes)
+{
+    if (!EnsureOutput(eyeW, eyeH)) return false;
+    const UINT W = eyeW * 2, H = eyeH;
+    std::vector<uint32_t> px((size_t)W * H);
+    auto rgba = [](int r, int g, int b) { return (uint32_t)r | ((uint32_t)g << 8) | ((uint32_t)b << 16) | 0xFF000000u; };
+    const uint32_t bg = rgba(40, 40, 46), grid = rgba(110, 110, 120), white = rgba(240, 240, 240);
+    const int cell = std::max(8, (int)eyeH / 12);
+    // A tiny 5 x 7 font: L, R.
+    static const char* kL[7] = { "X....", "X....", "X....", "X....", "X....", "X....", "XXXXX" };
+    static const char* kR[7] = { "XXXX.", "X...X", "X...X", "XXXX.", "X.X..", "X..X.", "X...X" };
+
+    for (int eye = 0; eye < 2; ++eye)
+    {
+        const bool left = (eye == 0) != swapEyes;   // what this half shows
+        const int x0 = eye * (int)eyeW;
+        auto put = [&](int x, int y, uint32_t c) {
+            if (x >= 0 && y >= 0 && x < (int)eyeW && y < (int)H) px[(size_t)y * W + x0 + x] = c;
+        };
+        // Background with a grid: at the screen (the same in both eyes).
+        for (int y = 0; y < (int)H; ++y)
+            for (int x = 0; x < (int)eyeW; ++x)
+                put(x, y, ((x % cell) < 2 || (y % cell) < 2) ? grid : bg);
+        // Three squares: behind the screen (blue), at it (green), in front (red).
+        // An object out of the screen is further right in the left eye's view.
+        const float shift = strength * (float)eyeW;
+        const int size = (int)H / 5;
+        const struct { float cx; float depth; uint32_t c; } sq[3] = {
+            { 0.22f, -1.0f, rgba(60, 120, 255) }, { 0.50f, 0.0f, rgba(60, 220, 90) }, { 0.78f, 1.0f, rgba(240, 70, 60) } };
+        for (const auto& q : sq)
+        {
+            const int cx = (int)std::lround(q.cx * eyeW + (left ? 1.0f : -1.0f) * q.depth * shift);
+            const int cy = (int)H / 2;
+            for (int y = cy - size / 2; y < cy + size / 2; ++y)
+                for (int x = cx - size / 2; x < cx + size / 2; ++x)
+                {
+                    const bool edge = x < cx - size / 2 + 4 || x >= cx + size / 2 - 4 || y < cy - size / 2 + 4 || y >= cy + size / 2 - 4;
+                    put(x, y, edge ? white : q.c);
+                }
+        }
+        // L in the left eye's view (top left), R in the right's (top right):
+        // with one eye shut you should see only that eye's letter.
+        const char** glyph = left ? kL : kR;
+        const int scale = std::max(4, (int)H / 40);
+        const int gx = left ? scale * 3 : (int)eyeW - scale * 8, gy = scale * 3;
+        for (int r = 0; r < 7; ++r)
+            for (int c = 0; c < 5; ++c)
+                if (glyph[r][c] == 'X')
+                    for (int y = 0; y < scale; ++y)
+                        for (int x = 0; x < scale; ++x) put(gx + c * scale + x, gy + r * scale + y, white);
+    }
+    m_ctx->UpdateSubresource(m_out.Get(), 0, nullptr, px.data(), W * 4, 0);
+    m_ctx->Flush();
     return true;
 }

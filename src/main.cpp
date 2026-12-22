@@ -13,6 +13,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <dwmapi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <cmath>
@@ -39,7 +40,7 @@ namespace
     enum : int
     {
         HK_TOGGLE = 1, HK_DEPTH_UP, HK_DEPTH_DOWN, HK_POP_MORE, HK_POP_LESS,
-        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS,
+        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS, HK_SAVE_FRAME, HK_TEST,
     };
     enum : UINT
     {
@@ -49,7 +50,19 @@ namespace
         ID_OUT_DIRECT = 400, ID_OUT_LOOM, ID_GAME_DEPTH, ID_SLIDERS, ID_SBS, ID_KBHOOK, ID_STATS, ID_PROFILE,
         ID_PRESET_FIRST = 500,  // + Preset
         ID_LATENCY_FIRST = 600, // + 1..3
+        ID_RECT_FIRST = 700,    // + index into kRects
+        ID_SAVE_FRAME = 800, ID_TEST, ID_CAPTURES,
     };
+    // Ready-made boxes to keep flat (tray menu): x, y, width, height.
+    struct RectPreset { const wchar_t* name; Config::Rect r; };
+    const RectPreset kRects[] = {
+        { L"Crosshair (centre)",  { 0.46f, 0.44f, 0.08f, 0.12f } },
+        { L"Top-left corner",     { 0.00f, 0.00f, 0.25f, 0.15f } },
+        { L"Top-right corner",    { 0.75f, 0.00f, 0.25f, 0.15f } },
+        { L"Bottom-left corner",  { 0.00f, 0.80f, 0.25f, 0.20f } },
+        { L"Bottom-right corner", { 0.75f, 0.80f, 0.25f, 0.20f } },
+    };
+    constexpr UINT kRectCount = sizeof(kRects) / sizeof(kRects[0]);
     constexpr UINT kQuality = 0, kBalanced = 1, kPerformance = 2, kPresetCount = 3;
 
     struct App
@@ -70,6 +83,15 @@ namespace
         SliderPanel sliders;
         StatsWindow stats;
         unsigned statTicks = 0;         // the log gets every second set of numbers
+        bool paused = false;            // the game isn't in front: no capture work, no depth
+        DWORD idleSince = 0;            // when 3D last went off (for unloading the model)
+        bool depthUnloaded = false;
+        bool testPattern = false;       // showing the 3D test pattern instead of a game
+        RECT testArea{};
+        DWORD testDrawn = 0;
+        float testStrength = -1.0f;
+        bool testSwap = false;
+        bool acHookOff = false;         // keyboard hook off for now: the game has anti-cheat
         double msRender = 0, msShow = 0;    // time spent per 2 s, for the log
         bool directFrame = false;       // there is a picture to weave
         unsigned weaves = 0;
@@ -206,6 +228,57 @@ namespace
         return false;
     }
 
+    std::wstring ExePath(HWND h)
+    {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(h, &pid);
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!p) return {};
+        wchar_t path[MAX_PATH * 2] = {};
+        DWORD n = MAX_PATH * 2;
+        const bool ok = QueryFullProcessImageNameW(p, 0, path, &n);
+        CloseHandle(p);
+        return ok ? std::wstring(path) : std::wstring();
+    }
+
+    // Does this game use anti-cheat? Looks for the anti-cheat's folder beside
+    // the game (and a few folders up) and for its program running. Returns its
+    // name, or "". Anti-cheat may object to the low-level keyboard hook.
+    std::wstring AntiCheatOf(HWND h)
+    {
+        static const wchar_t* folders[] = { L"EasyAntiCheat", L"EasyAntiCheat_EOS", L"BattlEye", L"EAAntiCheat", L"Javelin" };
+        static const wchar_t* names[]   = { L"Easy Anti-Cheat", L"Easy Anti-Cheat", L"BattlEye", L"EA Javelin", L"EA Javelin" };
+        std::wstring dir = ExePath(h);
+        for (int up = 0; up < 4 && !dir.empty(); ++up)
+        {
+            const size_t slash = dir.find_last_of(L'\\');
+            if (slash == std::wstring::npos) break;
+            dir = dir.substr(0, slash);
+            for (size_t i = 0; i < sizeof(folders) / sizeof(folders[0]); ++i)
+            {
+                const DWORD a = GetFileAttributesW((dir + L"\\" + folders[i]).c_str());
+                if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) return names[i];
+            }
+        }
+        static const wchar_t* procs[] = { L"easyanticheat.exe", L"easyanticheat_eos.exe", L"beservice.exe", L"beservice_x64.exe",
+                                          L"vgc.exe", L"eaanticheat.gameservicelauncher.exe", L"faceitservice.exe", L"faceit.exe" };
+        static const wchar_t* pnames[] = { L"Easy Anti-Cheat", L"Easy Anti-Cheat", L"BattlEye", L"BattlEye",
+                                           L"Riot Vanguard", L"EA Javelin", L"FACEIT", L"FACEIT" };
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) return {};
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        std::wstring found;
+        for (BOOL ok = Process32FirstW(snap, &pe); ok && found.empty(); ok = Process32NextW(snap, &pe))
+        {
+            const std::wstring n = Lower(pe.szExeFile);
+            for (size_t i = 0; i < sizeof(procs) / sizeof(procs[0]); ++i)
+                if (n == procs[i]) { found = pnames[i]; break; }
+        }
+        CloseHandle(snap);
+        return found;
+    }
+
     BOOL CALLBACK FindProc(HWND h, LPARAM lp)
     {
         auto* ctx = reinterpret_cast<FindCtx*>(lp);
@@ -294,6 +367,7 @@ namespace
     }
 
     void UseSettingsFor(const std::wstring& exe);
+    void SetKeyboardHook(bool on);
 
     // keepSettings: 3D is only moving or restarting, so the game's own
     // settings stay in use (no needless model reload).
@@ -315,16 +389,32 @@ namespace
         g.published = nullptr;
         g.target = nullptr;
         if (!keepSettings && !g.profile.empty()) UseSettingsFor(L"");   // back to the main settings
+        g.paused = false;
+        g.idleSince = GetTickCount();
+        if (g.acHookOff && !keepSettings)
+        {
+            g.acHookOff = false;
+            SetKeyboardHook(g.cfg.keyboardHook);
+        }
         if (why) Notify(why);
         UpdateTooltip();
     }
 
     void BringToFront(HWND h);
     void SetKeyboardHook(bool on);
+    bool StartDepth();
+    void StopTestPattern();
 
     void Start3D(HWND target)
     {
         if (!target || target == g.hwnd) return;
+        if (g.testPattern) StopTestPattern();
+        if (g.depthUnloaded)
+        {
+            g.depthUnloaded = false;
+            Log("Depth: loading the model again (it was unloaded while 3D was off)");
+            StartDepth();
+        }
         g.direct = false;
         if (g.cfg.output == L"direct")
         {
@@ -354,6 +444,19 @@ namespace
         // This game's own settings, if it has some.
         const std::wstring exe = IsNotAGame(target) ? std::wstring() : ExeName(target);
         UseSettingsFor(exe);
+        // Anti-cheat often objects to a low-level keyboard hook: leave it off
+        // while this game is on (the tray menu still works).
+        std::wstring ac;
+        if (g.cfg.keyboardHook && !g.acHookOff && !exe.empty())
+        {
+            ac = AntiCheatOf(target);
+            if (!ac.empty())
+            {
+                g.acHookOff = true;
+                SetKeyboardHook(false);
+                Log("Anti-cheat found (%s): keyboard hook off while this game is on", Narrow(ac).c_str());
+            }
+        }
         if (!g.direct) ShowAnchor(target);   // before the first frame is sent, so Stereo Loom finds it
         else
         {
@@ -382,6 +485,7 @@ namespace
         std::wstring msg = L"3D on: " + WindowTitle(target);
         if (g.sbs) msg += L"\n(the game's own side-by-side 3D)";
         if (!g.profile.empty()) msg += L"\n(with this game's own settings)";
+        if (!ac.empty()) msg += L"\n" + ac + L" found: keyboard hook off for this game (the tray menu always works)";
         if (!g.depth.Ready() && !g.depth.Failed()) msg += L"\n(the depth model is still loading)";
         Notify(msg);
         UpdateTooltip();
@@ -646,6 +750,93 @@ namespace
                (g.profile.empty() ? L"" : L"\n(saved for this game)"));
     }
 
+    // Ctrl+Alt+P: the 3D picture and its depth map as PNGs, in the captures folder.
+    void SaveFrameNow()
+    {
+        const std::wstring dir = g.dir + L"\\captures";
+        CreateDirectoryW(dir.c_str(), nullptr);
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        wchar_t name[64];
+        swprintf_s(name, L"\\%04d-%02d-%02d_%02d%02d%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+        std::string err;
+        if (g.renderer.SaveFrame(dir + name, err))
+        {
+            Log("Saved this frame: captures%s_3d.png (and _depth.png)", Narrow(name).c_str());
+            Notify(L"Saved this frame in the captures folder (3D picture and depth map).");
+        }
+        else Notify(L"Couldn't save the frame: " + Widen(err), true);
+    }
+
+    // The 3D test pattern on the Odyssey, without a game: checks the eye
+    // tracking, which eye is which, and the depth and pop-out settings.
+    void StopTestPattern()
+    {
+        if (!g.testPattern) return;
+        g.testPattern = false;
+        g.sr.Hide();
+        g.renderer.ReleaseFrameResources();
+        Log("Test pattern off");
+    }
+
+    void StartTestPattern()
+    {
+        if (g.active) Stop3D(nullptr);
+        if (!g.sr.Init(g.renderer.Device(), g.renderer.Context()))
+        {
+            Notify(L"The test pattern needs the built-in 3D output (" + Widen(g.sr.Error()) + L").", true);
+            return;
+        }
+        // On the screen the mouse is on.
+        POINT pt{};
+        GetCursorPos(&pt);
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY), &mi);
+        g.testArea = mi.rcMonitor;
+        g.testStrength = -1.0f;
+        g.testPattern = true;
+        Log("Test pattern on");
+        Notify(L"3D test pattern: blue square behind the screen, green at it, red in front.\n"
+               L"Shut your right eye: you should see L. Tray menu or Ctrl+Alt+T to end.");
+    }
+
+    void PresentTestPattern()
+    {
+        const UINT eyeW = (UINT)std::max<LONG>(64, (g.testArea.right - g.testArea.left) / 2);
+        const UINT eyeH = (UINT)std::max<LONG>(64, g.testArea.bottom - g.testArea.top);
+        if (g.testStrength != g.cfg.strength || g.testSwap != g.cfg.swapEyes || !g.renderer.Output())
+        {
+            if (!g.renderer.DrawTestPattern(eyeW, eyeH, std::max(g.cfg.strength, 0.004f), g.cfg.swapEyes)) { StopTestPattern(); return; }
+            g.testStrength = g.cfg.strength;
+            g.testSwap = g.cfg.swapEyes;
+        }
+        g.sr.Present(g.testArea, g.renderer.Output(), g.renderer.OutputSrv(), eyeW * 2, eyeH);
+    }
+
+    // Tray menu: a ready-made box kept flat, on or off.
+    void ToggleRect(UINT i)
+    {
+        auto rects = g.cfg.FlatRectList();
+        const Config::Rect& want = kRects[i].r;
+        auto same = [&](const Config::Rect& r) {
+            return std::fabs(r.x - want.x) < 0.002f && std::fabs(r.y - want.y) < 0.002f &&
+                   std::fabs(r.w - want.w) < 0.002f && std::fabs(r.h - want.h) < 0.002f; };
+        const auto it = std::find_if(rects.begin(), rects.end(), same);
+        if (it != rects.end()) rects.erase(it);
+        else if (rects.size() < 8) rects.push_back(want);
+        g.cfg.flatRects = Config::RectText(rects);
+        SaveSettings();
+    }
+
+    bool HasRect(UINT i)
+    {
+        for (const auto& r : g.cfg.FlatRectList())
+            if (std::fabs(r.x - kRects[i].r.x) < 0.002f && std::fabs(r.y - kRects[i].r.y) < 0.002f &&
+                std::fabs(r.w - kRects[i].r.w) < 0.002f && std::fabs(r.h - kRects[i].r.h) < 0.002f) return true;
+        return false;
+    }
+
     // Ctrl+Alt+3: 3D on the window in front; again on the same window: off;
     // on a different window: move the 3D to it.
     void ToggleFromForeground()
@@ -683,8 +874,10 @@ namespace
             AppendMenuW(m, MF_STRING, ID_START, L"Start 3D on the game");
             AppendMenuW(m, MF_STRING, ID_START_DELAYED, L"Start 3D on the window I switch to (5 s)");
         }
+        AppendMenuW(m, MF_STRING | (g.testPattern ? MF_CHECKED : 0), ID_TEST, L"3D test pattern (no game needed)\tCtrl+Alt+T");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING | (g.showDepth ? MF_CHECKED : 0), ID_SHOW_DEPTH, L"Show depth map\tCtrl+Alt+D");
+        AppendMenuW(m, MF_STRING | (g.active ? 0 : MF_GRAYED), ID_SAVE_FRAME, L"Save this frame (3D picture + depth map)\tCtrl+Alt+P");
         AppendMenuW(m, MF_STRING | (g.cfg.swapEyes ? MF_CHECKED : 0), ID_SWAP, L"Swap eyes\tCtrl+Alt+S");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         HMENU models = CreatePopupMenu();
@@ -711,6 +904,13 @@ namespace
         AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kBalanced, L"Balanced");
         AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kPerformance, L"Performance (most frame rate for the game)");
         AppendMenuW(m, MF_POPUP, (UINT_PTR)presets, L"Quality / speed preset");
+        HMENU boxes = CreatePopupMenu();
+        for (UINT i = 0; i < kRectCount; ++i)
+            AppendMenuW(boxes, MF_STRING | (HasRect(i) ? MF_CHECKED : 0), ID_RECT_FIRST + i, kRects[i].name);
+        AppendMenuW(boxes, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(boxes, MF_STRING | MF_GRAYED, 0, L"Your own boxes: flat_rects in the settings file");
+        AppendMenuW(boxes, MF_STRING | MF_GRAYED, 0, L"The depth view (Ctrl+Alt+D) shows them in blue");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)boxes, L"Keep HUD boxes flat");
         HMENU outs = CreatePopupMenu();
         const bool wantDirect = g.cfg.output == L"direct";
         AppendMenuW(outs, MF_STRING | (wantDirect ? MF_CHECKED : 0), ID_OUT_DIRECT, L"Built-in (no Stereo Loom needed)");
@@ -741,6 +941,7 @@ namespace
         AppendMenuW(m, MF_STRING, ID_SETTINGS, L"Open settings file");
         AppendMenuW(m, MF_STRING, ID_RELOAD, L"Reload settings");
         AppendMenuW(m, MF_STRING, ID_LOG, L"Open log");
+        AppendMenuW(m, MF_STRING, ID_CAPTURES, L"Open the saved frames folder");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING, ID_QUIT, L"Quit StereoForge\tCtrl+Alt+Q");
 
@@ -771,6 +972,15 @@ namespace
         case ID_RELOAD:      ReloadSettings(); break;
         case ID_SLIDERS:     ShowSliders(); break;
         case ID_STATS:       ToggleStats(); break;
+        case ID_SAVE_FRAME:  SaveFrameNow(); break;
+        case ID_TEST:        if (g.testPattern) StopTestPattern(); else StartTestPattern(); break;
+        case ID_CAPTURES:
+        {
+            const std::wstring dir = g.dir + L"\\captures";
+            CreateDirectoryW(dir.c_str(), nullptr);
+            ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        }
         case ID_PROFILE:
         {
             if (!g.active) break;
@@ -869,6 +1079,8 @@ namespace
         default:
             if (id >= ID_MODEL_FIRST && id < ID_MODEL_FIRST + sizeof(kModels) / sizeof(kModels[0]))
                 SwitchModel(kModels[id - ID_MODEL_FIRST].key);
+            else if (id >= ID_RECT_FIRST && id < ID_RECT_FIRST + kRectCount)
+                ToggleRect(id - ID_RECT_FIRST);
             else if (id >= ID_PRESET_FIRST && id < ID_PRESET_FIRST + kPresetCount)
                 ApplyPreset((int)(id - ID_PRESET_FIRST));
             else if (id > ID_LATENCY_FIRST && id <= ID_LATENCY_FIRST + 3)
@@ -902,6 +1114,8 @@ namespace
         case HK_QUIT:        g.running = false; break;
         case HK_SLIDERS:     ShowSliders(); break;
         case HK_STATS:       ToggleStats(); break;
+        case HK_SAVE_FRAME:  SaveFrameNow(); break;
+        case HK_TEST:        if (g.testPattern) StopTestPattern(); else StartTestPattern(); break;
         case HK_GAME_NEAR:   g.cfg.gameDepthScale = std::max(0.001f, g.cfg.gameDepthScale / 1.25f); SaveSettings(); break;
         case HK_GAME_FAR:    g.cfg.gameDepthScale = std::min(10.0f, g.cfg.gameDepthScale * 1.25f); SaveSettings(); break;
         }
@@ -949,6 +1163,8 @@ namespace
             { HK_GAME_FAR,   MOD_CONTROL | MOD_ALT,                VK_NEXT,  "Ctrl+Alt+PgDn" },
             { HK_SLIDERS,    MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'A',      "Ctrl+Alt+A" },
             { HK_STATS,      MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'I',      "Ctrl+Alt+I" },
+            { HK_SAVE_FRAME, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'P',      "Ctrl+Alt+P" },
+            { HK_TEST,       MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'T',      "Ctrl+Alt+T" },
     };
 
     // Some games (DOOM: The Dark Ages among them) switch off other programs'
@@ -1167,6 +1383,21 @@ namespace
         ID3D11Texture2D* tex = nullptr;
         UINT cw = 0, ch = 0;
         if (!g.capture.AcquireLatest(&tex, cw, ch)) return;
+
+        // The game isn't in front (the 3D has stepped aside), or it's minimised:
+        // nothing is shown, so skip the work and leave the GPU to everything else.
+        const bool aside = (g.direct && g.directFrame && !g.wasFront) || IsIconic(g.target);
+        if (aside != g.paused)
+        {
+            g.paused = aside;
+            Log(aside ? "Paused: the game isn't in front, so no 3D work" : "Resumed");
+        }
+        if (aside)
+        {
+            tex->Release();
+            g.capture.ReleaseFrame();
+            return;
+        }
 
         // Use only the window's inside: the capture includes the title bar and
         // frame, but Stereo Loom draws over the inside. (A fullscreen game's
@@ -1431,7 +1662,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogInit(g.logPath);
     g_crashLog = CreateFileW(g.logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Log("StereoForge v27 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v28 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
@@ -1439,6 +1670,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.cfg = g.base;
     Log("Settings: %u game%s with their own settings", (unsigned)g.base.profiles.size(), g.base.profiles.size() == 1 ? "" : "s");
     g.sr.SetLatency(g.cfg.srLatency);
+    g.idleSince = GetTickCount();
 
     // A hidden window: it receives the hotkeys and the tray icon's clicks.
     WNDCLASSEXW wc{};
@@ -1492,7 +1724,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         DWORD n = 0, vsyncIndex = MAXDWORD;
         if (g.active && g.capture.FrameEvent()) waits[n++] = g.capture.FrameEvent();
         if (g.active && g.direct && g.directFrame && g.sr.FrameWaitable() && !g.vsyncOwed) { vsyncIndex = n; waits[n++] = g.sr.FrameWaitable(); }
-        const DWORD r = MsgWaitForMultipleObjectsEx(n, n ? waits : nullptr, g.active ? 50 : 500, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        else if (g.testPattern && g.sr.FrameWaitable()) { vsyncIndex = n; waits[n++] = g.sr.FrameWaitable(); }
+        const DWORD r = MsgWaitForMultipleObjectsEx(n, n ? waits : nullptr, (g.active || g.testPattern) ? 50 : 500, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         bool refresh = vsyncIndex != MAXDWORD && r == WAIT_OBJECT_0 + vsyncIndex;
 
         MSG msg;
@@ -1517,9 +1750,22 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 ReloadSettings(true);
             }
             if (g.renderer.DeviceLost()) RecoverDevice();
+            // A long time with 3D off: give the model's graphics memory back.
+            if (!g.active && !g.testPattern && !g.depthUnloaded && g.cfg.idleUnloadMinutes > 0 && g.depth.Ready() &&
+                GetTickCount() - g.idleSince >= (DWORD)g.cfg.idleUnloadMinutes * 60000u)
+            {
+                g.depth.Stop();
+                g.depthUnloaded = true;
+                Log("Depth: model unloaded after %d minutes with 3D off (it loads again for the next game)", g.cfg.idleUnloadMinutes);
+            }
         }
 
-        if (g.active)
+        if (g.testPattern)
+        {
+            if (refresh || WaitForSingleObject(g.sr.FrameWaitable(), 0) == WAIT_OBJECT_0 || !g.sr.FrameWaitable())
+                PresentTestPattern();
+        }
+        else if (g.active)
         {
             Tick();
             // Weave once per screen refresh: when the swap chain says it's ready.
@@ -1543,6 +1789,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
 
     Log("Quitting");
+    StopTestPattern();
     Stop3D(nullptr);
     g.sr.Shutdown();
     if (g_kbHook) UnhookWindowsHookEx(g_kbHook);

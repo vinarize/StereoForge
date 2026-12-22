@@ -126,6 +126,8 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"near_range")   nearRange = ToFloat(val, nearRange);
     else if (key == L"flat_top")     flatTop = ToFloat(val, flatTop);
     else if (key == L"flat_bottom")  flatBottom = ToFloat(val, flatBottom);
+    else if (key == L"flat_rects")   flatRects = RectText([&] { Config c; c.flatRects = val; return c.FlatRectList(); }());
+    else if (key == L"idle_unload_minutes") idleUnloadMinutes = ToInt(val, idleUnloadMinutes);
     else if (key == L"sr_latency")   srLatency = ToInt(val, srLatency);
     else if (key == L"show_stats")   showStats = ToBool(val);
     else if (key == L"output")       output      = (Lower(val) == L"stereoloom" || Lower(val) == L"stereo_loom") ? L"stereoloom" : L"direct";
@@ -162,6 +164,7 @@ std::wstring Config::Get(const std::wstring& key) const
     if (key == L"near_range")   return f(nearRange, L"%.3f");
     if (key == L"flat_top")     return f(flatTop, L"%.3f");
     if (key == L"flat_bottom")  return f(flatBottom, L"%.3f");
+    if (key == L"flat_rects")   return flatRects;
     return {};
 }
 
@@ -171,7 +174,7 @@ const std::vector<std::wstring>& Config::ProfileKeys()
         L"depth_model", L"v3_size", L"depth_width", L"strength", L"convergence", L"depth_curve", L"temporal",
         L"edge_sigma", L"steps", L"depth_max_rate", L"render_scale", L"swap_eyes", L"sbs", L"game_depth",
         L"keyboard_hook", L"game_depth_scale", L"game_depth_smoothing", L"gun_pop", L"gun_range",
-        L"near_range", L"flat_top", L"flat_bottom" };
+        L"near_range", L"flat_top", L"flat_bottom", L"flat_rects" };
     return keys;
 }
 
@@ -215,6 +218,36 @@ void Config::Clamp()
     flatTop = std::clamp(flatTop, 0.0f, 0.4f);
     flatBottom = std::clamp(flatBottom, 0.0f, 0.4f);
     srLatency = std::clamp(srLatency, 1, 3);
+    idleUnloadMinutes = std::clamp(idleUnloadMinutes, 0, 1440);
+}
+
+std::vector<Config::Rect> Config::FlatRectList() const
+{
+    std::vector<Rect> out;
+    const std::wstring list = flatRects + L";";
+    size_t pos = 0, end;
+    while ((end = list.find(L';', pos)) != std::wstring::npos && out.size() < 8)
+    {
+        const std::wstring item = list.substr(pos, end - pos);
+        pos = end + 1;
+        float v[4];
+        if (swscanf(item.c_str(), L" %f , %f , %f , %f", &v[0], &v[1], &v[2], &v[3]) != 4) continue;
+        Rect r{ std::clamp(v[0], 0.0f, 1.0f), std::clamp(v[1], 0.0f, 1.0f), std::clamp(v[2], 0.0f, 1.0f), std::clamp(v[3], 0.0f, 1.0f) };
+        if (r.w > 0.0f && r.h > 0.0f) out.push_back(r);
+    }
+    return out;
+}
+
+std::wstring Config::RectText(const std::vector<Rect>& rects)
+{
+    std::wstring t;
+    wchar_t buf[96];
+    for (const Rect& r : rects)
+    {
+        swprintf(buf, 96, L"%.3f,%.3f,%.3f,%.3f", r.x, r.y, r.w, r.h);
+        t += (t.empty() ? L"" : L"; ") + std::wstring(buf);
+    }
+    return t;
 }
 
 bool Config::Load(const std::wstring& path)
@@ -345,16 +378,22 @@ bool Config::Save(const std::wstring& path) const
         "# and HUD (fraction of the height: 0.12 = the bottom 12%%; 0 = off).\n"
         "flat_top = %.3f\n"
         "flat_bottom = %.3f\n"
+        "# Boxes kept flat at the screen (crosshair, minimap...): x,y,width,height as fractions of the picture,\n"
+        "# ; between, up to 8. Example, the centre crosshair: 0.46,0.44,0.08,0.12. The tray menu has ready-made ones;\n"
+        "# the depth view (Ctrl+Alt+D) shows them tinted blue.\n"
+        "flat_rects = %s\n"
         "\n"
         "# Built-in output: refreshes ahead the eye tracking predicts (1 snappiest, 2 Leia's usual, 3 smoothest).\n"
         "sr_latency = %d\n"
         "show_stats = %s\n"
+        "# Minutes with 3D off before the depth model is unloaded to free graphics memory (0 = never).\n"
+        "idle_unload_minutes = %d\n"
         "\n"
         "# Graphics card number, or -1 for the one with the most memory.\n"
         "gpu_index = %d\n",
         Narrow(windowTitle).c_str(), b(autoStart), Narrow(depthModel).c_str(), v3Size, depthWidth, depthSquare, Narrow(depthNorm).c_str(), Narrow(depthOutput).c_str(),
         strength, convergence, depthCurve, temporal, edgeSigma, steps, depthMaxRate, renderScale, b(swapEyes), Narrow(output).c_str(), b(keyboardHook), b(gameDepth), Narrow(sbsGames).c_str(), gameDepthScale, gameDepthSmoothing, gunPop, gunRange,
-        nearRange, flatTop, flatBottom, srLatency, b(showStats), gpuIndex);
+        nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, b(showStats), idleUnloadMinutes, gpuIndex);
 
     if (!extraLines.empty())
     {
