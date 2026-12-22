@@ -83,8 +83,21 @@ ID3D11ShaderResourceView* GameDepth::Poll(ID3D11Device* dev, HWND target)
     const Request r = *m_req;
     DWORD pid = 0;
     GetWindowThreadProcessId(target, &pid);
-    const bool wanted = r.magic == 0x44474653 && r.version == 2 && r.pid == pid && r.width > 0 && r.height > 0 &&
-                        r.width <= 16384 && r.height <= 16384;
+    bool wanted = r.magic == 0x44474653 && r.version == 2 && r.pid == pid && r.width > 0 && r.height > 0 &&
+                  r.width <= 16384 && r.height <= 16384;
+    // The add-on also says which window its depth belongs to. A game can have
+    // more than one (a launcher or a second swap chain): only take the depth
+    // that's for the window in 3D.
+    if (wanted && r.hwnd)
+    {
+        const HWND from = reinterpret_cast<HWND>(static_cast<uintptr_t>(r.hwnd));
+        if (IsWindow(from) && GetAncestor(from, GA_ROOT) != GetAncestor(target, GA_ROOT))
+        {
+            if (!m_otherWindowLogged) Log("Game depth: the add-on's depth is for another of the game's windows; waiting for this one");
+            m_otherWindowLogged = true;
+            wanted = false;
+        }
+    }
 
     if (wanted && (!m_tex || r.width != m_w || r.height != m_h))
     {
@@ -121,4 +134,5 @@ void GameDepth::Close()
     m_target = nullptr; m_targetMap = nullptr;
     m_req = nullptr; m_reqMap = nullptr;
     m_live = m_failed = m_everLive = false;
+    m_otherWindowLogged = false;
 }

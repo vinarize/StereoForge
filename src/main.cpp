@@ -14,6 +14,7 @@
 #include <shellapi.h>
 #include <dwmapi.h>
 #include <tlhelp32.h>
+#include <dxgi1_6.h>
 
 #include <algorithm>
 #include <cmath>
@@ -51,7 +52,10 @@ namespace
         ID_PRESET_FIRST = 500,  // + Preset
         ID_LATENCY_FIRST = 600, // + 1..3
         ID_RECT_FIRST = 700,    // + index into kRects
-        ID_SAVE_FRAME = 800, ID_TEST, ID_CAPTURES,
+        ID_SAVE_FRAME = 800, ID_TEST, ID_CAPTURES, ID_RESHADE_CHECK,
+        ID_PICK_FIRST = 900,        // + index into g.pick (up to 16)
+        ID_PROF_AUTO_FIRST = 1000,  // + index into g.profMenu
+        ID_PROF_DEL_FIRST = 1100,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -92,6 +96,8 @@ namespace
         float testStrength = -1.0f;
         bool testSwap = false;
         bool acHookOff = false;         // keyboard hook off for now: the game has anti-cheat
+        std::vector<HWND> pick;         // tray menu: the windows that could be the game
+        std::vector<std::wstring> profMenu;   // tray menu: games with their own settings
         double msRender = 0, msShow = 0;    // time spent per 2 s, for the log
         bool directFrame = false;       // there is a picture to weave
         unsigned weaves = 0;
@@ -197,7 +203,7 @@ namespace
         Shell_NotifyIconW(NIM_MODIFY, &g.nid);
     }
 
-    struct FindCtx { std::wstring needle; bool exe = false; HWND best = nullptr; long bestArea = 0; };
+    struct FindCtx { std::wstring needle; bool exe = false; std::vector<std::pair<HWND, long>> found; };
 
     // The window's program, by file name in lower case ("doomthedarkages.exe"), or "".
     std::wstring ExeName(HWND h)
@@ -288,14 +294,14 @@ namespace
         RECT r{};
         GetClientRect(h, &r);
         const long area = (r.right - r.left) * (r.bottom - r.top);
-        if (area > ctx->bestArea) { ctx->bestArea = area; ctx->best = h; }
+        if (area >= 64 * 64) ctx->found.push_back({ h, area });   // not tiny helper windows
         return TRUE;
     }
 
     // window_title may list several games, ";" between them: parts of window
     // titles, or program names (doom.exe). Games with their own settings count
     // too, unless those say auto_start = false.
-    HWND FindGameWindow()
+    std::vector<HWND> FindGameWindows()
     {
         std::wstring list = g.base.windowTitle + L";";
         for (const auto& pr : g.base.profiles)
@@ -304,6 +310,9 @@ namespace
             if (a != pr.second.end() && Lower(a->second) != L"true" && a->second != L"1") continue;
             list += pr.first + L";";
         }
+        // Every window that matches any of them, biggest first (the game's
+        // own window is nearly always bigger than its launcher or a crash reporter).
+        std::vector<std::pair<HWND, long>> all;
         size_t pos = 0, end;
         while ((end = list.find(L';', pos)) != std::wstring::npos)
         {
@@ -316,9 +325,19 @@ namespace
             ctx.needle = Lower(key);
             ctx.exe = ctx.needle.size() > 4 && ctx.needle.compare(ctx.needle.size() - 4, 4, L".exe") == 0;
             EnumWindows(FindProc, reinterpret_cast<LPARAM>(&ctx));
-            if (ctx.bestArea > 0) return ctx.best;
+            for (const auto& f : ctx.found)
+                if (std::none_of(all.begin(), all.end(), [&](const auto& a) { return a.first == f.first; })) all.push_back(f);
         }
-        return nullptr;
+        std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        std::vector<HWND> out;
+        for (const auto& a : all) out.push_back(a.first);
+        return out;
+    }
+
+    HWND FindGameWindow()
+    {
+        const std::vector<HWND> w = FindGameWindows();
+        return w.empty() ? nullptr : w.front();
     }
 
     // The window's inside (no title bar or frame), in screen pixels.
@@ -391,13 +410,36 @@ namespace
         if (!keepSettings && !g.profile.empty()) UseSettingsFor(L"");   // back to the main settings
         g.paused = false;
         g.idleSince = GetTickCount();
-        if (g.acHookOff && !keepSettings)
+        if (g.acHookOff)
         {
+            // Whatever comes next (no game, or another one) is checked afresh.
             g.acHookOff = false;
             SetKeyboardHook(g.cfg.keyboardHook);
         }
         if (why) Notify(why);
         UpdateTooltip();
+    }
+
+    // Is Windows HDR on for the screen this window is on? (The Odyssey's 3D
+    // modes don't work with HDR.)
+    bool HdrOn(HWND h)
+    {
+        const HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        Microsoft::WRL::ComPtr<IDXGIFactory1> f;
+        if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(f.GetAddressOf())))) return false;
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> a;
+        for (UINT i = 0; f->EnumAdapters1(i, a.ReleaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND; ++i)
+        {
+            Microsoft::WRL::ComPtr<IDXGIOutput> o;
+            for (UINT j = 0; a->EnumOutputs(j, o.ReleaseAndGetAddressOf()) != DXGI_ERROR_NOT_FOUND; ++j)
+            {
+                Microsoft::WRL::ComPtr<IDXGIOutput6> o6;
+                DXGI_OUTPUT_DESC1 d{};
+                if (FAILED(o.As(&o6)) || FAILED(o6->GetDesc1(&d)) || d.Monitor != mon) continue;
+                return d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+            }
+        }
+        return false;
     }
 
     void BringToFront(HWND h);
@@ -447,13 +489,13 @@ namespace
         // Anti-cheat often objects to a low-level keyboard hook: leave it off
         // while this game is on (the tray menu still works).
         std::wstring ac;
-        if (g.cfg.keyboardHook && !g.acHookOff && !exe.empty())
+        if (g.cfg.keyboardHook && !exe.empty())
         {
             ac = AntiCheatOf(target);
             if (!ac.empty())
             {
                 g.acHookOff = true;
-                SetKeyboardHook(false);
+                SetKeyboardHook(g.cfg.keyboardHook);   // stays off while acHookOff
                 Log("Anti-cheat found (%s): keyboard hook off while this game is on", Narrow(ac).c_str());
             }
         }
@@ -486,6 +528,11 @@ namespace
         if (g.sbs) msg += L"\n(the game's own side-by-side 3D)";
         if (!g.profile.empty()) msg += L"\n(with this game's own settings)";
         if (!ac.empty()) msg += L"\n" + ac + L" found: keyboard hook off for this game (the tray menu always works)";
+        if (HdrOn(target))
+        {
+            Log("Warning: Windows HDR is on for this screen; the 3D modes don't work with it");
+            msg += L"\nWindows HDR is on: the 3D won't work properly. Turn it off with Win+Alt+B.";
+        }
         if (!g.depth.Ready() && !g.depth.Failed()) msg += L"\n(the depth model is still loading)";
         Notify(msg);
         UpdateTooltip();
@@ -674,6 +721,7 @@ namespace
             g.depth.ResetHistory();
         if (old.keyboardHook != g.cfg.keyboardHook) SetKeyboardHook(g.cfg.keyboardHook);
         g.sr.SetLatency(g.cfg.srLatency);
+        g.sr.SetRuntimeFolder(g.cfg.srPath);
         g.sliders.Refresh();
         UpdateTooltip();
     }
@@ -748,6 +796,83 @@ namespace
         SettingsChanged(old);
         Notify(std::wstring(name) + L": " + g.modelLabel +
                (g.profile.empty() ? L"" : L"\n(saved for this game)"));
+    }
+
+    // Tray menu: is the game's folder set up for game depth? Says what's
+    // missing and offers to copy StereoForge's two files in.
+    void CheckReShade()
+    {
+        if (!g.active) return;
+        const std::wstring exePath = ExePath(g.target);
+        const size_t slash = exePath.find_last_of(L'\\');
+        if (slash == std::wstring::npos) return;
+        const std::wstring dir = exePath.substr(0, slash);
+        auto there = [](const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; };
+        const std::wstring ac = AntiCheatOf(g.target);
+        const std::wstring addonHere = dir + L"\\StereoForgeDepth.addon64";
+        const std::wstring addonVulkan = L"C:\\ProgramData\\ReShade\\StereoForgeDepth.addon64";
+        const std::wstring fxDir = dir + L"\\reshade-shaders\\Shaders";
+        const std::wstring fx = fxDir + L"\\StereoForgeDepth.fx";
+        const bool reshade = there(dir + L"\\ReShade.ini") || there(dir + L"\\ReShade.log");
+        const bool addon = there(addonHere) || there(addonVulkan);
+        const bool effect = there(fx);
+        std::wstring text = L"Game folder:\n" + dir + L"\n\n";
+        text += std::wstring(reshade ? L"[x]" : L"[  ]") + L" ReShade installed (with add-on support)\n";
+        text += std::wstring(addon ? L"[x]" : L"[  ]") + L" StereoForgeDepth.addon64\n";
+        text += std::wstring(effect ? L"[x]" : L"[  ]") + L" reshade-shaders\\Shaders\\StereoForgeDepth.fx\n";
+        UINT flags = MB_OK | MB_ICONINFORMATION;
+        if (!ac.empty())
+        {
+            text += L"\nThis game uses " + ac + L". Don't add ReShade to it: anti-cheat can block the game or your account.\n"
+                    L"AI depth works without it.";
+            flags = MB_OK | MB_ICONWARNING;
+        }
+        else if (!reshade)
+            text += L"\nInstall ReShade \"with full add-on support\" from reshade.me into this game (pick the exe above),\n"
+                    L"then choose this again to copy StereoForge's files in.";
+        else if (!addon || !effect)
+        {
+            text += L"\nCopy the missing StereoForge files into the game's folder now?";
+            flags = MB_YESNO | MB_ICONQUESTION;
+        }
+        else
+            text += L"\nEverything's there. In the game, press Home for ReShade's menu and tick StereoForgeDepth\n"
+                    L"(and check the Add-ons tab). If ReShade can't see the effect, its effect folder may be elsewhere:\n"
+                    L"see the README.";
+        const int answer = MessageBoxW(nullptr, text.c_str(), L"StereoForge: game depth setup", flags | MB_TOPMOST | MB_SETFOREGROUND);
+        if (answer != IDYES) return;
+        bool ok = true;
+        if (!addon) ok &= CopyFileW((g.dir + L"\\reshade\\StereoForgeDepth.addon64").c_str(), addonHere.c_str(), TRUE) != FALSE;
+        if (!effect)
+        {
+            CreateDirectoryW((dir + L"\\reshade-shaders").c_str(), nullptr);
+            CreateDirectoryW(fxDir.c_str(), nullptr);
+            ok &= CopyFileW((g.dir + L"\\reshade\\StereoForgeDepth.fx").c_str(), fx.c_str(), TRUE) != FALSE;
+        }
+        Log("ReShade setup: copied StereoForge's files to %s%s", Narrow(dir).c_str(), ok ? "" : " (some failed)");
+        Notify(ok ? L"Copied. Restart the game, then tick StereoForgeDepth in ReShade's menu (Home)."
+                  : L"Couldn't copy everything (the game folder may need administrator rights). See the log.", !ok);
+    }
+
+    // Stereo Loom output: another program's window in front, over the game?
+    // (Stereo Loom's own window and Windows' stand-ins don't count.)
+    bool LoomAside()
+    {
+        HWND fg = GetForegroundWindow();
+        if (!fg || fg == g.target || fg == g.hwnd || fg == g.anchor || fg == g.sliders.Window() || fg == g.stats.Window()) return false;
+        DWORD fgPid = 0, gamePid = 0;
+        GetWindowThreadProcessId(fg, &fgPid);
+        GetWindowThreadProcessId(g.target, &gamePid);
+        if (fgPid == gamePid || fgPid == GetCurrentProcessId()) return false;
+        wchar_t cls[64] = L"";
+        GetClassNameW(fg, cls, 64);
+        if (wcscmp(cls, L"ForegroundStaging") == 0) return false;
+        if (ExeName(fg).find(L"stereoloom") != std::wstring::npos) return false;
+        RECT game{}, r{}, o{};
+        if (!ClientScreenRect(g.target, game) || FAILED(DwmGetWindowAttribute(fg, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r)))) return false;
+        if (!IntersectRect(&o, &r, &game)) return false;
+        const LONG ga = (game.right - game.left) * (game.bottom - game.top);
+        return ga > 0 && (o.right - o.left) * (o.bottom - o.top) * 20 > ga;
     }
 
     // Ctrl+Alt+P: the 3D picture and its depth map as PNGs, in the captures folder.
@@ -871,6 +996,23 @@ namespace
         if (g.active) AppendMenuW(m, MF_STRING, ID_STOP, (L"Stop 3D on \"" + WindowTitle(g.target).substr(0, 40) + L"\"").c_str());
         else
         {
+            g.pick = FindGameWindows();
+            if (g.pick.size() > 16) g.pick.resize(16);
+            if (g.pick.size() > 1)
+            {
+                // More than one window could be the game (a launcher, a crash reporter...): you choose.
+                HMENU pm = CreatePopupMenu();
+                for (size_t i = 0; i < g.pick.size(); ++i)
+                {
+                    RECT r{};
+                    GetClientRect(g.pick[i], &r);
+                    const std::wstring t = WindowTitle(g.pick[i]).substr(0, 50) + L"  (" + ExeName(g.pick[i]) + L", " +
+                                           std::to_wstring(r.right) + L" x " + std::to_wstring(r.bottom) + L")";
+                    AppendMenuW(pm, MF_STRING, ID_PICK_FIRST + (UINT)i, t.c_str());
+                }
+                AppendMenuW(m, MF_POPUP, (UINT_PTR)pm, L"Start 3D on...");
+            }
+            else
             AppendMenuW(m, MF_STRING, ID_START, L"Start 3D on the game");
             AppendMenuW(m, MF_STRING, ID_START_DELAYED, L"Start 3D on the window I switch to (5 s)");
         }
@@ -932,9 +1074,29 @@ namespace
             if (!exe.empty())
                 AppendMenuW(m, MF_STRING | (g.profile.empty() ? 0 : MF_CHECKED), ID_PROFILE,
                             (L"Remember these settings for this game (" + exe + L")").c_str());
+            AppendMenuW(m, MF_STRING, ID_RESHADE_CHECK, L"Check this game's game-depth (ReShade) setup...");
         }
-        AppendMenuW(m, MF_STRING | (g.cfg.keyboardHook ? MF_CHECKED : 0), ID_KBHOOK,
-                    L"Hotkeys work in every game (turn off for strict anti-cheat)");
+        g.profMenu.clear();
+        if (!g.base.profiles.empty())
+        {
+            HMENU pm = CreatePopupMenu();
+            for (const auto& pr : g.base.profiles)
+            {
+                if (g.profMenu.size() >= 100) break;
+                const UINT i = (UINT)g.profMenu.size();
+                g.profMenu.push_back(pr.first);
+                const auto a = pr.second.find(L"auto_start");
+                const bool autoOn = a == pr.second.end() || Lower(a->second) == L"true" || a->second == L"1";
+                HMENU one = CreatePopupMenu();
+                AppendMenuW(one, MF_STRING | (autoOn ? MF_CHECKED : 0), ID_PROF_AUTO_FIRST + i, L"Start 3D on it by itself");
+                AppendMenuW(one, MF_STRING, ID_PROF_DEL_FIRST + i, L"Forget its own settings");
+                AppendMenuW(pm, MF_POPUP, (UINT_PTR)one, (pr.first + (pr.first == g.profile ? L"  (in use)" : L"")).c_str());
+            }
+            AppendMenuW(m, MF_POPUP, (UINT_PTR)pm, L"Games with their own settings");
+        }
+        AppendMenuW(m, MF_STRING | (g.cfg.keyboardHook && !g.acHookOff ? MF_CHECKED : 0), ID_KBHOOK,
+                    g.acHookOff ? L"Hotkeys work in every game (off: this game has anti-cheat)"
+                                : L"Hotkeys work in every game (turn off for strict anti-cheat)");
         AppendMenuW(m, MF_STRING | (g.cfg.gameDepth ? MF_CHECKED : 0), ID_GAME_DEPTH,
                     g.gameDepth.Live() ? L"Use the game's depth (in use)" : L"Use the game's depth (ReShade add-on)");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -973,6 +1135,7 @@ namespace
         case ID_SLIDERS:     ShowSliders(); break;
         case ID_STATS:       ToggleStats(); break;
         case ID_SAVE_FRAME:  SaveFrameNow(); break;
+        case ID_RESHADE_CHECK: CheckReShade(); break;
         case ID_TEST:        if (g.testPattern) StopTestPattern(); else StartTestPattern(); break;
         case ID_CAPTURES:
         {
@@ -1011,8 +1174,8 @@ namespace
             break;
         }
         case ID_KBHOOK:
-            g.cfg.keyboardHook = !g.cfg.keyboardHook;
-            SaveSettings();
+            if (g.acHookOff && g.cfg.keyboardHook) g.acHookOff = false;   // on for this anti-cheat game anyway: your call
+            else { g.cfg.keyboardHook = !g.cfg.keyboardHook; SaveSettings(); }
             SetKeyboardHook(g.cfg.keyboardHook);
             Notify(g.cfg.keyboardHook ? L"Hotkeys now work in every game." :
                                         L"Keyboard hook off. Some games block StereoForge's hotkeys; the tray menu always works.");
@@ -1079,6 +1242,35 @@ namespace
         default:
             if (id >= ID_MODEL_FIRST && id < ID_MODEL_FIRST + sizeof(kModels) / sizeof(kModels[0]))
                 SwitchModel(kModels[id - ID_MODEL_FIRST].key);
+            else if (id >= ID_PICK_FIRST && id < ID_PICK_FIRST + g.pick.size())
+            {
+                const HWND h = g.pick[id - ID_PICK_FIRST];
+                if (IsWindow(h)) Start3D(h);
+            }
+            else if (id >= ID_PROF_AUTO_FIRST && id < ID_PROF_AUTO_FIRST + g.profMenu.size())
+            {
+                auto& pr = g.base.profiles[g.profMenu[id - ID_PROF_AUTO_FIRST]];
+                const auto a = pr.find(L"auto_start");
+                const bool autoOn = a == pr.end() || Lower(a->second) == L"true" || a->second == L"1";
+                pr[L"auto_start"] = autoOn ? L"false" : L"true";
+                g.cfg.profiles = g.base.profiles;
+                if (!g.base.Save(g.cfgPath)) Log("Couldn't save the settings file");
+                StampSettings();
+            }
+            else if (id >= ID_PROF_DEL_FIRST && id < ID_PROF_DEL_FIRST + g.profMenu.size())
+            {
+                const std::wstring exe = g.profMenu[id - ID_PROF_DEL_FIRST];
+                g.base.profiles.erase(exe);
+                g.cfg.profiles = g.base.profiles;
+                if (!g.base.Save(g.cfgPath)) Log("Couldn't save the settings file");
+                StampSettings();
+                if (exe == g.profile)
+                {
+                    UseSettingsFor(L"");
+                    if (g.active) g.sbs = IsSbsGame(g.cfg.sbsGames, g.target);
+                }
+                Notify(exe + L" uses the main settings again.");
+            }
             else if (id >= ID_RECT_FIRST && id < ID_RECT_FIRST + kRectCount)
                 ToggleRect(id - ID_RECT_FIRST);
             else if (id >= ID_PRESET_FIRST && id < ID_PRESET_FIRST + kPresetCount)
@@ -1203,8 +1395,11 @@ namespace
         return CallNextHookEx(g_kbHook, code, wp, lp);
     }
 
-    void SetKeyboardHook(bool on)
+    // The hook as wanted (the keyboard_hook setting), but never while a game
+    // with anti-cheat is on.
+    void SetKeyboardHook(bool want)
     {
+        const bool on = want && !g.acHookOff;
         if (on && !g_kbHook)
         {
             g_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHook, GetModuleHandleW(nullptr), 0);
@@ -1217,7 +1412,6 @@ namespace
             g_kbHook = nullptr;
             Log("Keyboard hook off: only standard hotkeys (some games block them; the tray menu always works)");
         }
-        else if (!on) Log("Keyboard hook off: only standard hotkeys");
     }
 
     void RegisterHotkeys()
@@ -1226,6 +1420,7 @@ namespace
             if (!RegisterHotKey(g.hwnd, k.id, k.mods, k.vk))
                 Log("Hotkey %s is taken by another program", k.name);
         SetKeyboardHook(g.cfg.keyboardHook);
+        if (!g_kbHook) Log("Keyboard hook off: only standard hotkeys");
     }
 
     void BringToFront(HWND h)
@@ -1386,7 +1581,7 @@ namespace
 
         // The game isn't in front (the 3D has stepped aside), or it's minimised:
         // nothing is shown, so skip the work and leave the GPU to everything else.
-        const bool aside = (g.direct && g.directFrame && !g.wasFront) || IsIconic(g.target);
+        const bool aside = (g.direct && g.directFrame && !g.wasFront) || IsIconic(g.target) || (!g.direct && LoomAside());
         if (aside != g.paused)
         {
             g.paused = aside;
@@ -1662,7 +1857,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogInit(g.logPath);
     g_crashLog = CreateFileW(g.logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Log("StereoForge v28 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v29 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
@@ -1670,6 +1865,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.cfg = g.base;
     Log("Settings: %u game%s with their own settings", (unsigned)g.base.profiles.size(), g.base.profiles.size() == 1 ? "" : "s");
     g.sr.SetLatency(g.cfg.srLatency);
+    g.sr.SetRuntimeFolder(g.cfg.srPath);
     g.idleSince = GetTickCount();
 
     // A hidden window: it receives the hotkeys and the tray icon's clicks.

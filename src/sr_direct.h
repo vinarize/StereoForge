@@ -26,6 +26,8 @@ public:
     bool Init(ID3D11Device* device, ID3D11DeviceContext* context);
     const std::string& Error() const { return m_error; }
     // Refreshes ahead the eye tracking predicts (1..3); used from the next weaver.
+    // A folder to look in first for Leia's runtime (the sr_path setting).
+    void SetRuntimeFolder(const std::wstring& folder) { m_userFolder = folder; }
     void SetLatency(int frames) { if (frames != m_latency) { m_latency = frames; DestroyWeaver(); } }
     bool Ready() const { return m_srContext != nullptr; }
 
@@ -85,6 +87,7 @@ private:
     alignas(16) unsigned char m_weaverMem[4096] = {};   // the weaver object (Leia's holds one pointer; room to spare)
     bool m_weaverAlive = false;
     int m_latency = 2;
+    std::wstring m_userFolder;
     UINT m_weaverW = 0, m_weaverH = 0;
 
     ID3D11Device* m_dev = nullptr;

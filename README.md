@@ -37,14 +37,16 @@ choose **More info > Run anyway**. It isn't signed because it's a personal build
 
 ## 2. Playing in 3D
 
-1. Turn **Windows HDR off** (Settings > System > Display), because the 3D modes don't work with HDR.
+1. Turn **Windows HDR off** (Settings > System > Display, or Win+Alt+B), because the 3D modes don't
+   work with HDR. StereoForge warns you when 3D starts if it's on.
 2. Turn off other 3D converters: Oku3D, the Odyssey 3D Hub's conversion, and ReShade/SuperDepth3D.
 3. Built-in output (the default): nothing to start. Close Stereo Loom if it's open.
    For the Stereo Loom output instead: start Stereo Loom and set **Stereo 3D Input** to **Katanga**.
 4. Start **Phantom Blade Zero** in **borderless / windowed fullscreen**, not exclusive fullscreen.
 5. Run **`StereoForge.exe`**. It appears in the tray, by the clock.
    3D starts by itself when it sees a window with "Phantom Blade" in its title.
-   For any other game, click on the game and press **Ctrl+Alt+3**.
+   For any other game, click on the game and press **Ctrl+Alt+3**. If several windows could be the
+   game (a launcher, a crash reporter), the tray menu's **Start 3D on...** lets you choose.
 
 The first run takes a minute or so to prepare the depth model. Until it's ready, the picture stays 2D.
 
@@ -105,6 +107,9 @@ While 3D is on a game, tray menu > **Remember these settings for this game (game
   Any change you make while it's on (hotkeys, sliders, tray menu) is saved for that game only.
 - Untick the same item to go back to the main settings.
 
+Tray menu > **Games with their own settings** lists them all: turn auto-start on or off for each,
+or forget one.
+
 They're kept at the end of the settings file as `[game: program.exe]` sections, which you can edit too.
 `window_title` also accepts program names (`doomthedarkages.exe`).
 
@@ -126,6 +131,12 @@ They're kept at the end of the settings file as `[game: program.exe]` sections, 
   the `captures` folder. Handy for showing a problem.
 - Tray menu > **Keep HUD boxes flat**: ready-made boxes (crosshair, corners) that stay at the screen
   instead of taking on odd depth. Your own go in `flat_rects`. The depth view shows them in blue.
+
+## Game depth setup check
+
+With 3D on a game, tray menu > **Check this game's game-depth (ReShade) setup...** shows whether
+ReShade and StereoForge's two files are in the game's folder, and offers to copy the missing files in.
+It won't for games with anti-cheat.
 
 ## Saving power
 
@@ -154,6 +165,10 @@ once (tray menu > **Reload settings** does the same by hand). Settings it doesn'
   the nearest things (`near_range` sets how much counts as near).
 - `flat_bottom`, `flat_top`: AI depth only. Keeps a band along the bottom or top flat at the
   screen, for subtitles and HUD (0.12 = 12% of the height).
+- `sr_path`: the folder with Leia's `SimulatedRealityCore.dll`, if the Odyssey 3D Hub put it
+  somewhere unusual (StereoForge searches the usual places and logs where it looked).
+- The sliders window (Ctrl+Alt+A) also has the speed settings: eye resolution, AI depth updates a
+  second, and search steps.
 - `sr_latency`: built-in output. How many refreshes ahead the eye tracking predicts: 1 is
   snappiest, 2 is Leia's usual, 3 is smoothest at low frame rates (also in the tray's 3D output menu).
 

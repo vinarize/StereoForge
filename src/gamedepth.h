@@ -53,4 +53,5 @@ private:
     uint32_t m_lastFrame = 0;
     DWORD m_frameTick = 0, m_madeTick = 0;
     bool m_live = false, m_failed = false, m_everLive = false;
+    bool m_otherWindowLogged = false;
 };

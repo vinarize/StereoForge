@@ -73,6 +73,8 @@ struct Config
     // Built-in output: how many refreshes ahead the eye tracking predicts.
     // 1 = snappiest, 2 = Leia's usual, 3 = smoothest on slow frame rates.
     int srLatency = 2;
+    // Where Leia's SR runtime is, if not in the usual place (the folder with SimulatedRealityCore.dll).
+    std::wstring srPath;
     bool showStats = false;           // the stats window is open (remembered)
 
     // Per-game settings, by the game's program name (lower case, "doom.exe").

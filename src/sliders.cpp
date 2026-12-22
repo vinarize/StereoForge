@@ -9,8 +9,9 @@
 namespace
 {
     // Each slider runs 0..1000 and maps to a setting.
-    enum { kDepth, kPop, kGun, kSpread, kShimmer, kSmooth, kFlat, kCount };
-    const wchar_t* kNames[kCount] = { L"3D depth", L"Pop-out", L"Close-up pop-out (gun, near objects)", L"Game depth: near / far", L"Game depth: shimmer smoothing", L"AI depth smoothing", L"AI depth: keep the bottom flat (subtitles)" };
+    enum { kDepth, kPop, kGun, kSpread, kShimmer, kSmooth, kFlat, kScale, kRate, kSteps, kCount };
+    const wchar_t* kNames[kCount] = { L"3D depth", L"Pop-out", L"Close-up pop-out (gun, near objects)", L"Game depth: near / far", L"Game depth: shimmer smoothing", L"AI depth smoothing", L"AI depth: keep the bottom flat (subtitles)",
+                                     L"Speed: eye resolution (set when you let go)", L"Speed: AI depth updates a second", L"Quality: search steps (cleaner outlines)" };
     const int kResetId = 900;
     const int kRange = 1000;
 
@@ -35,6 +36,26 @@ namespace
     // Flat band at the bottom: 0 .. 30% of the height.
     float FlatFrom(int p) { return 0.3f * p / kRange; }
     int FlatTo(float v) { return (int)std::lround(v / 0.3f * kRange); }
+    // Eye resolution: 25% .. 100%.
+    float ScaleFrom(int p) { return 0.25f + 0.75f * p / kRange; }
+    int ScaleTo(float v) { return (int)std::lround((v - 0.25f) / 0.75f * kRange); }
+    // Depth updates: every frame, or a cap; the slider's right = more often.
+    const int kRates[] = { 10, 15, 20, 30, 45, 60, 0 };
+    const int kRateCount = 7;
+    int RateFrom(int p) { return kRates[std::clamp(p * kRateCount / (kRange + 1), 0, kRateCount - 1)]; }
+    int RateTo(int v)
+    {
+        int best = kRateCount - 1;   // 0 = every frame: the right end
+        if (v > 0)
+        {
+            best = 0;
+            for (int i = 0; i < kRateCount - 1; ++i) if (std::abs(kRates[i] - v) < std::abs(kRates[best] - v)) best = i;
+        }
+        return (best * (kRange + 1) + kRange / 2) / kRateCount;
+    }
+    // Search steps: 8 .. 96.
+    int StepsFrom(int p) { return 8 + (int)std::lround(88.0f * p / kRange); }
+    int StepsTo(int v) { return (int)std::lround((v - 8) / 88.0f * kRange); }
 }
 
 void SliderPanel::Show(HINSTANCE inst, Config* cfg, std::function<void(bool)> onChange)
@@ -105,7 +126,8 @@ void SliderPanel::Refresh()
 {
     if (!m_hwnd || !m_cfg) return;
     const int pos[kCount] = { DepthTo(m_cfg->strength), PopTo(1.0f - m_cfg->convergence), GunTo(m_cfg->gunPop),
-                              SpreadTo(m_cfg->gameDepthScale), ShimTo(m_cfg->gameDepthSmoothing), SmoothTo(m_cfg->temporal), FlatTo(m_cfg->flatBottom) };
+                              SpreadTo(m_cfg->gameDepthScale), ShimTo(m_cfg->gameDepthSmoothing), SmoothTo(m_cfg->temporal), FlatTo(m_cfg->flatBottom),
+                              ScaleTo(m_cfg->renderScale), RateTo(m_cfg->depthMaxRate), StepsTo(m_cfg->steps) };
     for (int i = 0; i < kCount; ++i)
         if (GetCapture() != m_track[i] && (int)SendMessageW(m_track[i], TBM_GETPOS, 0, 0) != pos[i])
             SendMessageW(m_track[i], TBM_SETPOS, TRUE, std::clamp(pos[i], 0, kRange));
@@ -130,6 +152,14 @@ void SliderPanel::UpdateLabels()
     if (m_cfg->flatBottom <= 0.0f) wcscpy_s(t, L"off");
     else swprintf(t, 64, L"bottom %.0f%%", m_cfg->flatBottom * 100.0f);
     SetWindowTextW(m_value[kFlat], t);
+    const int sp = (int)SendMessageW(m_track[kScale], TBM_GETPOS, 0, 0);
+    swprintf(t, 64, L"%.0f%%", ScaleFrom(sp) * 100.0f);
+    SetWindowTextW(m_value[kScale], t);
+    if (m_cfg->depthMaxRate <= 0) wcscpy_s(t, L"every frame");
+    else swprintf(t, 64, L"%d", m_cfg->depthMaxRate);
+    SetWindowTextW(m_value[kRate], t);
+    swprintf(t, 64, L"%d", m_cfg->steps);
+    SetWindowTextW(m_value[kSteps], t);
 }
 
 void SliderPanel::ReadSlider(int i, bool save)
@@ -144,6 +174,11 @@ void SliderPanel::ReadSlider(int i, bool save)
     case kShimmer: m_cfg->gameDepthSmoothing = ShimFrom(p); break;
     case kSmooth: m_cfg->temporal = SmoothFrom(p); break;
     case kFlat:   m_cfg->flatBottom = FlatFrom(p); break;
+    // A new eye resolution remakes the 3D pictures and the weaver: only once
+    // you let go, not on every step of the drag.
+    case kScale:  if (save) m_cfg->renderScale = ScaleFrom(p); break;
+    case kRate:   m_cfg->depthMaxRate = RateFrom(p); break;
+    case kSteps:  m_cfg->steps = StepsFrom(p); break;
     }
     UpdateLabels();
     if (m_onChange) m_onChange(save);
@@ -177,6 +212,9 @@ LRESULT CALLBACK SliderPanel::Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             self->m_cfg->gameDepthSmoothing = d.gameDepthSmoothing;
             self->m_cfg->gunPop = d.gunPop;
             self->m_cfg->flatBottom = d.flatBottom;
+            self->m_cfg->renderScale = d.renderScale;
+            self->m_cfg->depthMaxRate = d.depthMaxRate;
+            self->m_cfg->steps = d.steps;
             self->Refresh();
             if (self->m_onChange) self->m_onChange(true);
         }

@@ -30,9 +30,30 @@ namespace
 bool SRDirect::LoadRuntime()
 {
     if (m_core) return true;
-    wchar_t pf[MAX_PATH] = L"C:\\Program Files";
+    // Where the Odyssey 3D Hub puts Leia's runtime, and a few other places it
+    // has been seen; the sr_path setting is tried first.
+    wchar_t pf[MAX_PATH] = L"C:\\Program Files", pf86[MAX_PATH] = L"C:\\Program Files (x86)";
     GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH);
-    const std::wstring bin = std::wstring(pf) + L"\\LeiaSR\\Platform\\bin\\";
+    GetEnvironmentVariableW(L"ProgramFiles(x86)", pf86, MAX_PATH);
+    std::vector<std::wstring> places;
+    if (!m_userFolder.empty()) places.push_back(m_userFolder);
+    for (const wchar_t* root : { pf, pf86 })
+        for (const wchar_t* sub : { L"\\LeiaSR\\Platform\\bin", L"\\LeiaSR\\bin", L"\\Leia Inc\\LeiaSR\\Platform\\bin",
+                                   L"\\Simulated Reality\\Platform\\bin", L"\\Dimenco\\Simulated Reality\\Platform\\bin" })
+            places.push_back(std::wstring(root) + sub);
+    std::wstring bin;
+    for (std::wstring p : places)
+    {
+        if (!p.empty() && p.back() != L'\\') p += L'\\';
+        const bool there = GetFileAttributesW((p + L"SimulatedRealityCore.dll").c_str()) != INVALID_FILE_ATTRIBUTES;
+        Log("SR: looking for the runtime in %s: %s", Narrow(p).c_str(), there ? "found" : "not there");
+        if (there) { bin = p; break; }
+    }
+    if (bin.empty())
+    {
+        m_error = "Leia's 3D runtime isn't installed (it comes with the Odyssey 3D Hub); if it's somewhere else, set sr_path";
+        return false;
+    }
 
     auto load = [&](const wchar_t* dll) -> HMODULE {
         // Only from Leia's own folder: never a copy of the same name found elsewhere.

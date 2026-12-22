@@ -129,6 +129,7 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"flat_rects")   flatRects = RectText([&] { Config c; c.flatRects = val; return c.FlatRectList(); }());
     else if (key == L"idle_unload_minutes") idleUnloadMinutes = ToInt(val, idleUnloadMinutes);
     else if (key == L"sr_latency")   srLatency = ToInt(val, srLatency);
+    else if (key == L"sr_path")      srPath = val;
     else if (key == L"show_stats")   showStats = ToBool(val);
     else if (key == L"output")       output      = (Lower(val) == L"stereoloom" || Lower(val) == L"stereo_loom") ? L"stereoloom" : L"direct";
     else if (key == L"gpu_index")    gpuIndex    = ToInt(val, gpuIndex);
@@ -385,6 +386,8 @@ bool Config::Save(const std::wstring& path) const
         "\n"
         "# Built-in output: refreshes ahead the eye tracking predicts (1 snappiest, 2 Leia's usual, 3 smoothest).\n"
         "sr_latency = %d\n"
+        "# Leia's SR runtime folder (the one with SimulatedRealityCore.dll), if it isn't in the usual place. Empty = search.\n"
+        "sr_path = %s\n"
         "show_stats = %s\n"
         "# Minutes with 3D off before the depth model is unloaded to free graphics memory (0 = never).\n"
         "idle_unload_minutes = %d\n"
@@ -393,7 +396,7 @@ bool Config::Save(const std::wstring& path) const
         "gpu_index = %d\n",
         Narrow(windowTitle).c_str(), b(autoStart), Narrow(depthModel).c_str(), v3Size, depthWidth, depthSquare, Narrow(depthNorm).c_str(), Narrow(depthOutput).c_str(),
         strength, convergence, depthCurve, temporal, edgeSigma, steps, depthMaxRate, renderScale, b(swapEyes), Narrow(output).c_str(), b(keyboardHook), b(gameDepth), Narrow(sbsGames).c_str(), gameDepthScale, gameDepthSmoothing, gunPop, gunRange,
-        nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, b(showStats), idleUnloadMinutes, gpuIndex);
+        nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, Narrow(srPath).c_str(), b(showStats), idleUnloadMinutes, gpuIndex);
 
     if (!extraLines.empty())
     {

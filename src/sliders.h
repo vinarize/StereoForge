@@ -21,8 +21,8 @@ private:
     void UpdateLabels();
 
     HWND m_hwnd = nullptr;
-    HWND m_track[8] = {};
-    HWND m_value[8] = {};
+    HWND m_track[12] = {};
+    HWND m_value[12] = {};
     HFONT m_font = nullptr;
     Config* m_cfg = nullptr;
     std::function<void(bool)> m_onChange;
