@@ -36,9 +36,14 @@ namespace
         float flatBottom;
         float flatRects[8][4];
         int   rectCount;
-        float padding[3];
+        float eyeScale;
+        float edgeFade;
+        float hudDepth;
+        float ghost;
+        float sbsTab;
+        float padding[2];
     };
-    static_assert(sizeof(Params) == 224, "Params must match the shader's cbuffer");
+    static_assert(sizeof(Params) == 240, "Params must match the shader's cbuffer");
 
     int Round14(float v) { return std::max(14, (int)std::lround(v / 14.0f) * 14); }
 
@@ -358,7 +363,7 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     p.edgeSigma = cfg.edgeSigma;
     // Search steps: about one per 1.5 pixels of the largest possible shift
     // (the refinement after the hit gets sub-pixel accuracy), up to the setting.
-    const float shiftPx = cfg.strength * (1.0f + cfg.gunPop) * (float)m_eyeW;
+    const float shiftPx = cfg.strength * (1.0f + cfg.gunPop + std::max(cfg.hudDepth, 0.0f)) * (cfg.dominantEye ? 2.0f : 1.0f) * (float)m_eyeW;
     p.steps = std::clamp((int)std::ceil(shiftPx / 1.5f), 8, std::max(8, cfg.steps));
     p.showDepth = showDepth ? 1 : 0;
     p.hasDepth = (m_haveDepth || m_gameLive) ? 1.0f : 0.0f;
@@ -371,6 +376,11 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     p.nearRange = cfg.nearRange;
     p.flatTop = m_gameLive ? 0.0f : cfg.flatTop;
     p.flatBottom = m_gameLive ? 0.0f : cfg.flatBottom;
+    p.eyeScale = m_eyeScale;
+    p.edgeFade = cfg.edgeFade;
+    p.hudDepth = cfg.hudDepth;
+    p.ghost = cfg.ghostReduce;
+    p.sbsTab = cfg.sbsTab ? 1.0f : 0.0f;
     {
         const auto rects = cfg.FlatRectList();
         p.rectCount = (int)std::min<size_t>(rects.size(), 8);
@@ -416,9 +426,11 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     // On the Odyssey's lens each eye only ever sees half of the screen's
     // columns, so with the built-in weave each eye is made half as wide: the
     // same sharpness on screen for half the work.
-    const float eyeScaleX = cfg.renderScale * ((cfg.halfWidthEyes || sbsInput) ? 0.5f : 1.0f);
+    // (Side-by-side input already has each eye at half the width; top-and-bottom at half the height.)
+    const bool tabInput = sbsInput && cfg.sbsTab;
+    const float eyeScaleX = cfg.renderScale * ((cfg.halfWidthEyes || (sbsInput && !tabInput)) ? 0.5f : 1.0f);
     const UINT eyeW = std::max(64u, (UINT)std::lround(cw * eyeScaleX));
-    const UINT eyeH = std::max(64u, (UINT)std::lround(ch * cfg.renderScale));
+    const UINT eyeH = std::max(64u, (UINT)std::lround(ch * cfg.renderScale * (tabInput ? 0.5f : 1.0f)));
     if (!EnsureOutput(eyeW, eyeH)) return false;
 
     if (sbsInput && m_psCopySbs)
@@ -554,10 +566,15 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     {
         float sign = eye == 0 ? 1.0f : -1.0f;   // +1: left eye
         if (cfg.swapEyes) sign = -sign;
+        // Dominant eye: it sees the game's own picture and the other eye
+        // takes all of the 3D shift (the same depth in total).
+        const bool leftView = sign > 0.0f;
+        m_eyeScale = cfg.dominantEye == 0 ? 1.0f : ((cfg.dominantEye == 1) == leftView ? 0.0f : 2.0f);
         SetParams(m_lowW ? 1.0f / m_lowW : 0, m_lowH ? 1.0f / m_lowH : 0, 0, 0, sign, cfg, showDepth);
         ID3D11ShaderResourceView* srvs[2] = { m_srcSrgb.Get(), m_depthFullSrv.Get() };
         Draw(m_outRtv.Get(), (float)(eye * eyeW), 0, (float)eyeW, (float)eyeH, m_psStereo.Get(), srvs, 2);
     }
+    m_eyeScale = 1.0f;
 
     ID3D11ShaderResourceView* none[3] = {};
     m_ctx->PSSetShaderResources(0, 3, none);

@@ -56,6 +56,8 @@ namespace
         ID_PICK_FIRST = 900,        // + index into g.pick (up to 16)
         ID_PROF_AUTO_FIRST = 1000,  // + index into g.profMenu
         ID_PROF_DEL_FIRST = 1100,
+        ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
+        ID_SBS_TAB = 1210,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -1030,6 +1032,11 @@ namespace
         AppendMenuW(m, MF_STRING | (g.showDepth ? MF_CHECKED : 0), ID_SHOW_DEPTH, L"Show depth map\tCtrl+Alt+D");
         AppendMenuW(m, MF_STRING | (g.active ? 0 : MF_GRAYED), ID_SAVE_FRAME, L"Save this frame (3D picture + depth map)\tCtrl+Alt+P");
         AppendMenuW(m, MF_STRING | (g.cfg.swapEyes ? MF_CHECKED : 0), ID_SWAP, L"Swap eyes\tCtrl+Alt+S");
+        HMENU dom = CreatePopupMenu();
+        AppendMenuW(dom, MF_STRING | (g.cfg.dominantEye == 0 ? MF_CHECKED : 0), ID_DOM_FIRST + 0, L"None: both eyes share the 3D");
+        AppendMenuW(dom, MF_STRING | (g.cfg.dominantEye == 1 ? MF_CHECKED : 0), ID_DOM_FIRST + 1, L"Left: left eye sees the game untouched");
+        AppendMenuW(dom, MF_STRING | (g.cfg.dominantEye == 2 ? MF_CHECKED : 0), ID_DOM_FIRST + 2, L"Right: right eye sees the game untouched");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)dom, L"Dominant eye");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         HMENU models = CreatePopupMenu();
         const std::wstring cur = Lower(g.cfg.depthModel);
@@ -1077,6 +1084,7 @@ namespace
             AppendMenuW(m, MF_STRING | (g.sbs ? MF_CHECKED : 0), ID_SBS, L"This window shows side-by-side 3D (game or video)");
         else
             AppendMenuW(m, MF_STRING | (g.sbsNext ? MF_CHECKED : 0), ID_SBS, L"The next window I start is side-by-side 3D (game or video)");
+        AppendMenuW(m, MF_STRING | (g.cfg.sbsTab ? MF_CHECKED : 0), ID_SBS_TAB, L"...that 3D is top-and-bottom, not side by side");
         if (g.active && !IsNotAGame(g.target))
         {
             const std::wstring exe = ExeName(g.target);
@@ -1251,6 +1259,16 @@ namespace
         default:
             if (id >= ID_MODEL_FIRST && id < ID_MODEL_FIRST + sizeof(kModels) / sizeof(kModels[0]))
                 SwitchModel(kModels[id - ID_MODEL_FIRST].key);
+            else if (id >= ID_DOM_FIRST && id <= ID_DOM_FIRST + 2)
+            {
+                g.cfg.dominantEye = (int)(id - ID_DOM_FIRST);
+                SaveSettings();
+            }
+            else if (id == ID_SBS_TAB)
+            {
+                g.cfg.sbsTab = !g.cfg.sbsTab;
+                SaveSettings();
+            }
             else if (id >= ID_PICK_FIRST && id < ID_PICK_FIRST + g.pick.size())
             {
                 const HWND h = g.pick[id - ID_PICK_FIRST];
@@ -1866,7 +1884,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogInit(g.logPath);
     g_crashLog = CreateFileW(g.logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Log("StereoForge v30 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v31 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

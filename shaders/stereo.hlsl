@@ -23,8 +23,35 @@ cbuffer Params : register(b0)
     float  flatBottom;   // AI depth: the same along the bottom (subtitles, HUD)
     float4 flatRects[8]; // boxes kept flat at the screen: x, y, width, height (fractions of the picture)
     int    rectCount;
-    float3 padding;
+    float  eyeScale;     // this eye's share of the 3D shift: 1 = even, 0 = the dominant eye (untouched), 2 = the other
+    float  edgeFade;     // "floating window": width of the fade at each eye's outer edge (fraction of the width)
+    float  hudDepth;     // where flat HUD sits: 0 = at the screen, more = in front of it
+    float  ghost;        // ghosting reduction 0..1: softer blacks and highlights, less bleed between the eyes
+    float  sbsTab;       // pass-through input: 1 = top-and-bottom instead of side by side
+    float2 padding;
 };
+
+// Fades the outer edge of each eye's view (the left edge of the left eye's,
+// the right edge of the right eye's). The screen's border then seems to sit in
+// front of the scene, so things popping out at the sides aren't cut off by
+// a border behind them, which is uncomfortable to look at.
+float EdgeMask(float2 uv)
+{
+    if (edgeFade <= 0.0) return 1.0;
+    float x = eyeSign > 0.0 ? uv.x : 1.0 - uv.x;
+    return smoothstep(0.0, edgeFade, x);
+}
+
+// Less crosstalk ("ghosting", one eye's picture faintly showing in the
+// other): the lenticular lens can't fully separate bright edges on black, so
+// pure black is lifted a little and the brightest highlights come down.
+float3 Deghost(float3 c)
+{
+    if (ghost <= 0.0) return c;
+    float3 s = pow(max(c, 0.0), 1.0 / 2.2);            // work in display (sRGB-like) values
+    s = s * (1.0 - 0.10 * ghost) + 0.05 * ghost;
+    return pow(s, 2.2);
+}
 
 // Inside one of the boxes kept flat (crosshair, minimap, health...)?
 bool InFlatRect(float2 uv)
@@ -113,7 +140,7 @@ float PSUpsample(VSOut i) : SV_Target
     // come further out than the rest.
     n += nearPop * smoothstep(1.0 - nearRange, 1.0, n);
     // Bands for subtitles and HUD: flat, at the screen.
-    if (i.uv.y < flatTop || i.uv.y > 1.0 - flatBottom || InFlatRect(i.uv)) n = convergence;
+    if (i.uv.y < flatTop || i.uv.y > 1.0 - flatBottom || InFlatRect(i.uv)) n = convergence + hudDepth;
     return n;
 }
 
@@ -126,7 +153,7 @@ float PSUpsample(VSOut i) : SV_Target
 float SurfaceShift(float2 uv)   // per-eye shift of the surface seen at uv
 {
     float n = depthTex.SampleLevel(linClamp, uv, 0);
-    return strength * (n - convergence);
+    return strength * eyeScale * (n - convergence);
 }
 
 float4 PSStereo(VSOut i) : SV_Target
@@ -140,11 +167,14 @@ float4 PSStereo(VSOut i) : SV_Target
         bool flat = InFlatRect(uv) || uv.y < flatTop || uv.y > 1.0 - flatBottom;
         return flat ? float4(n * 0.5, n * 0.6, 0.35 + n * 0.5, 1.0) : float4(n, n, n, 1.0);
     }
-    if (hasDepth < 0.5 || strength <= 0.0)
-        return float4(srcColor.SampleLevel(linClamp, uv, 0).rgb, 1.0);
+    float fade = EdgeMask(uv);
+    // The dominant eye sees the game's own picture, untouched.
+    if (hasDepth < 0.5 || strength <= 0.0 || eyeScale <= 0.0)
+        return float4(Deghost(srcColor.SampleLevel(linClamp, uv, 0).rgb) * fade, 1.0);
 
-    float dMax  = strength * (1.0 + gunPop + nearPop - convergence);   // nearest possible shift (close-ups can come further out)
-    float dMin  = -strength * convergence;          // farthest possible shift
+    float s     = strength * eyeScale;              // this eye's share of the shift
+    float dMax  = s * (1.0 + gunPop + nearPop + max(hudDepth, 0.0) - convergence);   // nearest possible shift (close-ups can come further out)
+    float dMin  = -s * convergence;                 // farthest possible shift
     int   n     = max(steps, 4);
     float dStep = (dMax - dMin) / n;
 
@@ -193,7 +223,7 @@ float4 PSStereo(VSOut i) : SV_Target
     }
 
     float2 suv = float2(uv.x - eyeSign * dHit, uv.y);
-    return float4(srcColor.SampleLevel(linClamp, suv, 0).rgb, 1.0);
+    return float4(Deghost(srcColor.SampleLevel(linClamp, suv, 0).rgb) * fade, 1.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -208,7 +238,7 @@ float PSGameDepth(VSOut i) : SV_Target
     // The add-on marks HUD pixels (menus, subtitles, crosshair) with -1: they
     // sit exactly at the screen, with no shift, instead of taking on the depth
     // of whatever is behind them.
-    if (d < -0.5 || InFlatRect(i.uv)) return convergence;
+    if (d < -0.5 || InFlatRect(i.uv)) return convergence + hudDepth;
     float c = max(gameScale, 1e-4);
     float farN = c / (1.0 + c);
     float n = pow(saturate((c / (d + c) - farN) / (1.0 - farN)), depthCurve);
@@ -230,6 +260,9 @@ float PSGameDepth(VSOut i) : SV_Target
 // eyeSign +1 takes the left half, -1 the right.
 float4 PSCopySBS(VSOut i) : SV_Target
 {
-    float x = (i.uv.x + (eyeSign > 0.0 ? 0.0 : 1.0)) * 0.5;
-    return float4(srcColor.SampleLevel(linClamp, float2(x, i.uv.y), 0).rgb, 1.0);
+    float2 p = i.uv;
+    float which = eyeSign > 0.0 ? 0.0 : 1.0;
+    if (sbsTab > 0.5) p.y = (p.y + which) * 0.5;   // top-and-bottom: top half for the left eye
+    else              p.x = (p.x + which) * 0.5;   // side by side: left half for the left eye
+    return float4(Deghost(srcColor.SampleLevel(linClamp, p, 0).rgb) * EdgeMask(i.uv), 1.0);
 }

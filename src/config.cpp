@@ -128,6 +128,15 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"flat_bottom")  flatBottom = ToFloat(val, flatBottom);
     else if (key == L"flat_rects")   flatRects = RectText([&] { Config c; c.flatRects = val; return c.FlatRectList(); }());
     else if (key == L"idle_unload_minutes") idleUnloadMinutes = ToInt(val, idleUnloadMinutes);
+    else if (key == L"dominant_eye")
+    {
+        const std::wstring l = Lower(val);
+        dominantEye = (l == L"left" || l == L"1") ? 1 : (l == L"right" || l == L"2") ? 2 : 0;
+    }
+    else if (key == L"edge_fade")    edgeFade = ToFloat(val, edgeFade);
+    else if (key == L"hud_depth")    hudDepth = ToFloat(val, hudDepth);
+    else if (key == L"ghost_reduction") ghostReduce = ToFloat(val, ghostReduce);
+    else if (key == L"sbs_layout")   sbsTab = Lower(val) == L"tab" || Lower(val) == L"top-and-bottom" || Lower(val) == L"topbottom";
     else if (key == L"sr_latency")   srLatency = ToInt(val, srLatency);
     else if (key == L"sr_path")      srPath = val;
     else if (key == L"show_stats")   showStats = ToBool(val);
@@ -166,6 +175,11 @@ std::wstring Config::Get(const std::wstring& key) const
     if (key == L"flat_top")     return f(flatTop, L"%.3f");
     if (key == L"flat_bottom")  return f(flatBottom, L"%.3f");
     if (key == L"flat_rects")   return flatRects;
+    if (key == L"dominant_eye") return dominantEye == 1 ? L"left" : dominantEye == 2 ? L"right" : L"none";
+    if (key == L"edge_fade")    return f(edgeFade, L"%.3f");
+    if (key == L"hud_depth")    return f(hudDepth, L"%.3f");
+    if (key == L"ghost_reduction") return f(ghostReduce, L"%.2f");
+    if (key == L"sbs_layout")   return sbsTab ? L"tab" : L"sbs";
     return {};
 }
 
@@ -175,7 +189,8 @@ const std::vector<std::wstring>& Config::ProfileKeys()
         L"depth_model", L"v3_size", L"depth_width", L"strength", L"convergence", L"depth_curve", L"temporal",
         L"edge_sigma", L"steps", L"depth_max_rate", L"render_scale", L"swap_eyes", L"sbs", L"game_depth",
         L"keyboard_hook", L"game_depth_scale", L"game_depth_smoothing", L"gun_pop", L"gun_range",
-        L"near_range", L"flat_top", L"flat_bottom", L"flat_rects" };
+        L"near_range", L"flat_top", L"flat_bottom", L"flat_rects", L"dominant_eye", L"edge_fade", L"hud_depth",
+        L"ghost_reduction", L"sbs_layout" };
     return keys;
 }
 
@@ -220,6 +235,10 @@ void Config::Clamp()
     flatBottom = std::clamp(flatBottom, 0.0f, 0.4f);
     srLatency = std::clamp(srLatency, 1, 3);
     idleUnloadMinutes = std::clamp(idleUnloadMinutes, 0, 1440);
+    dominantEye = std::clamp(dominantEye, 0, 2);
+    edgeFade = std::clamp(edgeFade, 0.0f, 0.1f);
+    hudDepth = std::clamp(hudDepth, -0.3f, 0.5f);
+    ghostReduce = std::clamp(ghostReduce, 0.0f, 1.0f);
 }
 
 std::vector<Config::Rect> Config::FlatRectList() const
@@ -390,6 +409,19 @@ bool Config::Save(const std::wstring& path) const
         "# Leia's SR runtime folder (the one with SimulatedRealityCore.dll), if it isn't in the usual place. Empty = search.\n"
         "sr_path = %s\n"
         "show_stats = %s\n"
+        "# Dominant eye: none, left or right. That eye sees the game's picture untouched and the other eye\n"
+        "# takes all of the 3D shift: fewer warped edges for the eye you rely on most.\n"
+        "dominant_eye = %s\n"
+        "# Floating window: fades each eye's outer edge so things popping out at the sides aren't cut off\n"
+        "# by the screen's border (fraction of the width: 0.03 = 3%%; 0 = off).\n"
+        "edge_fade = %.3f\n"
+        "# Where flat HUD sits (subtitles, the ReShade add-on's HUD, HUD boxes): 0 = at the screen, up to 0.5 in front.\n"
+        "hud_depth = %.3f\n"
+        "# Ghosting reduction, 0 to 1: lifts pure black and softens the brightest highlights, so less of one\n"
+        "# eye's picture shows faintly in the other.\n"
+        "ghost_reduction = %.2f\n"
+        "# Side-by-side input layout for games and videos that are already 3D: sbs (side by side) or tab (top and bottom).\n"
+        "sbs_layout = %s\n"
         "# Minutes with 3D off before the depth model is unloaded to free graphics memory (0 = never).\n"
         "idle_unload_minutes = %d\n"
         "\n"
@@ -397,7 +429,9 @@ bool Config::Save(const std::wstring& path) const
         "gpu_index = %d\n",
         Narrow(windowTitle).c_str(), b(autoStart), Narrow(depthModel).c_str(), v3Size, depthWidth, depthSquare, Narrow(depthNorm).c_str(), Narrow(depthOutput).c_str(),
         strength, convergence, depthCurve, temporal, edgeSigma, steps, depthMaxRate, renderScale, b(swapEyes), Narrow(output).c_str(), b(keyboardHook), b(gameDepth), Narrow(sbsGames).c_str(), gameDepthScale, gameDepthSmoothing, gunPop, gunRange,
-        nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, Narrow(srPath).c_str(), b(showStats), idleUnloadMinutes, gpuIndex);
+        nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, Narrow(srPath).c_str(), b(showStats),
+        dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs",
+        idleUnloadMinutes, gpuIndex);
 
     if (!extraLines.empty())
     {

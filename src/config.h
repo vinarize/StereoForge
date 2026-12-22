@@ -70,6 +70,15 @@ struct Config
     // graphics memory (0 = never). It's loaded and warmed up again for the next game.
     int idleUnloadMinutes = 10;
 
+    // 0: both eyes share the 3D shift; 1 / 2: the left / right eye is
+    // dominant and sees the game's picture untouched, the other eye gets
+    // all of the shift (fewer warped edges where it matters most).
+    int   dominantEye = 0;
+    float edgeFade = 0.0f;     // "floating window" at the outer edges, fraction of the width (0 = off, 0.03 = 3%)
+    float hudDepth = 0.0f;     // flat HUD's place: 0 = at the screen, up to 0.5 in front (negative: behind)
+    float ghostReduce = 0.0f;  // 0..1: softer blacks and highlights, less ghosting between the eyes
+    bool  sbsTab = false;      // side-by-side pass-through input is top-and-bottom instead
+
     // Built-in output: how many refreshes ahead the eye tracking predicts.
     // 1 = snappiest, 2 = Leia's usual, 3 = smoothest on slow frame rates.
     int srLatency = 2;

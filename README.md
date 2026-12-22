@@ -138,6 +138,20 @@ With 3D on a game, tray menu > **Check this game's game-depth (ReShade) setup...
 ReShade and StereoForge's two files are in the game's folder, and offers to copy the missing files in.
 It won't for games with anti-cheat.
 
+## Comfort and image quality
+
+- **Dominant eye** (tray menu): your dominant eye sees the game's own picture, untouched, and the
+  other eye takes all of the 3D shift. Fewer warped edges for the eye you rely on most. (To find it:
+  point at something far away with both eyes open, then shut one eye; if your finger stays on it,
+  the open eye is dominant.)
+- **Edge fade** (sliders, `edge_fade`): a "floating window" that fades each eye's outer edge, so
+  things popping out at the sides aren't cut off by a border behind them.
+- **HUD depth** (sliders, `hud_depth`): puts the flat HUD a little in front of the screen instead of at it.
+- **Ghosting reduction** (sliders, `ghost_reduction`): lifts pure black and softens the brightest
+  highlights, so less of one eye's picture shows faintly in the other.
+- **Top-and-bottom 3D**: for games and videos that are already 3D in top-and-bottom form, tick the tray
+  menu's "...that 3D is top-and-bottom" along with the side-by-side item (`sbs_layout = tab`).
+
 ## Saving power
 
 - When the 3D steps aside (another window in front) or the game is minimised, StereoForge stops
