@@ -185,12 +185,6 @@ It won't for games with anti-cheat.
   the picture moved since then and moves the depth with it, so it stays on moving people instead of
   trailing behind. No added delay, so it works in games too. Where nothing matches well (a scene cut,
   something new appearing) the depth stays where it was. Not used with the game's own depth (already exact).
-- **Video sync** (tray menu, `video_sync`, auto by default): the depth model needs a little time per frame, so
-  on moving video its depth trails a frame or two behind the picture, and outlines tear around people in
-  motion (they vanish when you pause). With video sync the picture waits for its own depth: StereoForge
-  keeps the last few frames and shows the one the newest depth map was made from, so they line up exactly. It adds
-  that delay (usually 1 to 3 frames), so `auto` turns it on only for browsers and video players, never for
-  games. `on` uses it everywhere, `off` never. The stats window shows how many frames it's holding back.
 - **Top-and-bottom 3D**: for games and videos that are already 3D in top-and-bottom form, tick the tray
   menu's "...that 3D is top-and-bottom" along with the side-by-side item (`sbs_layout = tab`).
 

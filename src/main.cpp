@@ -61,7 +61,7 @@ namespace
         ID_PROF_EXP_FIRST = 1300,   // + index into g.profMenu
         ID_PROF_IMPORT = 1299,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
-        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_VIDEO_SYNC, ID_MOTION_COMP,
+        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -127,7 +127,6 @@ namespace
         HWND userStopped = nullptr;     // don't auto-restart on this window until it changes
         bool active = false;
         bool showDepth = false;
-        bool targetIsVideo = false;     // the window in 3D is a browser or video player
         bool abEven = false;            // A/B hotkey: an even 50/50 split instead of the dominance setting
         bool running = true;
         HANDLE published = nullptr;
@@ -268,25 +267,6 @@ namespace
                                          L"brave.exe", L"vivaldi.exe", L"explorer.exe", L"notepad.exe", L"code.exe",
                                          L"discord.exe", L"steamwebhelper.exe" };
         for (const wchar_t* s : skip) if (exe == s) return true;
-        return false;
-    }
-
-    // Browsers and video players: where a few frames of delay don't matter
-    // and video sync (picture waits for its depth) is worth it. Never games.
-    bool IsVideoProgram(HWND h)
-    {
-        const std::wstring exe = ExeName(h);
-        if (exe.empty()) return false;
-        static const wchar_t* video[] = {
-            L"chrome.exe", L"msedge.exe", L"firefox.exe", L"opera.exe", L"opera_gx.exe", L"brave.exe", L"vivaldi.exe",
-            L"arc.exe", L"librewolf.exe", L"waterfox.exe", L"floorp.exe", L"zen.exe", L"thorium.exe", L"iexplore.exe",
-            L"vlc.exe", L"mpc-hc.exe", L"mpc-hc64.exe", L"mpc-be.exe", L"mpc-be64.exe", L"mpc-qt.exe", L"mpv.exe",
-            L"potplayer.exe", L"potplayer64.exe", L"potplayermini.exe", L"potplayermini64.exe", L"smplayer.exe",
-            L"kmplayer.exe", L"kmplayer64x.exe", L"gom.exe", L"wmplayer.exe", L"microsoft.media.player.exe",
-            L"video.ui.exe", L"kodi.exe", L"plex.exe", L"plexamp.exe", L"jellyfin media player.exe", L"stremio.exe",
-            L"netflix.exe", L"disneyplus.exe", L"primevideo.exe", L"freetube.exe", L"mpvnet.exe", L"haruna.exe",
-            L"daumplayer.exe", L"bsplayer.exe", L"zoomplayer.exe", L"aimp.exe", L"youtube music.exe" };
-        for (const wchar_t* v : video) if (exe == v) return true;
         return false;
     }
 
@@ -467,7 +447,6 @@ namespace
         g.active = false;
         g.published = nullptr;
         g.target = nullptr;
-        g.renderer.SetVideoSync(false);
         if (!keepSettings && !g.profile.empty()) UseSettingsFor(L"");   // back to the main settings
         g.paused = false;
         g.idleSince = GetTickCount();
@@ -574,7 +553,6 @@ namespace
         g.waitNotified = false;
         SetForegroundWindow(target);   // may be refused by Windows; Tick waits for it either way
         g.target = target;
-        g.targetIsVideo = IsVideoProgram(target);
         g.active = true;
         g.userStopped = nullptr;
         g.frames = 0;
@@ -1278,9 +1256,6 @@ namespace
         AppendMenuW(m, MF_STRING | (g.cfg.sbsTab ? MF_CHECKED : 0), ID_SBS_TAB, L"...that 3D is top-and-bottom, not side by side");
         AppendMenuW(m, MF_STRING | (g.cfg.motionComp ? MF_CHECKED : 0), ID_MOTION_COMP,
                     L"Depth follows movement (motion compensation)");
-        AppendMenuW(m, MF_STRING | (g.cfg.videoSync != 2 ? MF_CHECKED : 0), ID_VIDEO_SYNC,
-                    g.cfg.videoSync == 1 ? L"Sync the picture with its depth (always on)"
-                                         : L"Sync the picture with its depth (videos: browsers and players)");
         if (g.active && !IsNotAGame(g.target))
         {
             const std::wstring exe = ExeName(g.target);
@@ -1473,13 +1448,6 @@ namespace
             {
                 g.cfg.motionComp = !g.cfg.motionComp;
                 SaveSettings();
-            }
-            else if (id == ID_VIDEO_SYNC)
-            {
-                g.cfg.videoSync = g.cfg.videoSync == 2 ? 0 : 2;   // auto <-> off
-                SaveSettings();
-                Notify(g.cfg.videoSync == 2 ? L"Video sync off: the newest picture, depth may trail motion."
-                                            : L"Video sync on for videos: the picture waits for its depth.");
             }
             else if (id == ID_SBS_TAB)
             {
@@ -1871,7 +1839,6 @@ namespace
         LARGE_INTEGER t0, t1, qf;
         QueryPerformanceFrequency(&qf);
         QueryPerformanceCounter(&t0);
-        g.renderer.SetVideoSync(g.cfg.videoSync == 1 || (g.cfg.videoSync == 0 && g.targetIsVideo));
         const bool ok = g.renderer.ProcessFrame(tex, cx, cy, cwid, chgt, g.depth, g.cfg, g.showDepth, game, g.sbs);
         QueryPerformanceCounter(&t1);
         g.msRender += 1000.0 * double(t1.QuadPart - t0.QuadPart) / double(qf.QuadPart);
@@ -1967,11 +1934,6 @@ namespace
                     swprintf_s(d, L"AI, %ls\n         %.0f updates/s, model %.1f ms each", g.modelLabel.c_str(), depthRate, g.depth.AverageMs());
                     depthLine = d;
                 }
-                wchar_t syncLine[120];
-                if (g.renderer.VideoSyncActive())
-                    swprintf_s(syncLine, L"on, picture %d frame%ls behind so it matches its depth",
-                               g.renderer.VideoSyncFrames(), g.renderer.VideoSyncFrames() == 1 ? L"" : L"s");
-                else wcscpy_s(syncLine, g.cfg.videoSync == 2 ? L"off" : g.gameDepth.Live() ? L"off (exact game depth)" : L"off (not a video)");
                 wchar_t eyesLine[120];
                 if (g.cfg.dominantEye == 0) wcscpy_s(eyesLine, L"even split, no dominant eye");
                 else
@@ -1990,14 +1952,13 @@ namespace
                     L"Output:  %ls\n"
                     L"3D: depth %.2f%%, pop-out %.0f%%, close-up %.0f%%\n"
                     L"Eyes:    %ls\n"
-                    L"Video sync: %ls\n"
                     L"Depth follows movement: %ls",
                     WindowTitle(g.target).substr(0, 44).c_str(),
                     exe.c_str(), g.profile.empty() ? L" (main settings)" : L" (its own settings)",
                     g.fps, depthLine.c_str(), perRender,
                     outLine,
                     g.cfg.strength * 100.0f, (1.0f - g.cfg.convergence) * 100.0f, g.cfg.gunPop * 100.0f,
-                    eyesLine, syncLine,
+                    eyesLine,
                     g.renderer.MotionCompActive() ? L"on" : !g.cfg.motionComp ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth");
                 g.stats.SetText(t);
             }
@@ -2128,7 +2089,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogInit(g.logPath);
     g_crashLog = CreateFileW(g.logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Log("StereoForge v41 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v42 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
