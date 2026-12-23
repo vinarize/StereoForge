@@ -432,34 +432,43 @@ float4 PSStereo(VSOut i) : SV_Target
     float  filled = 0.0;  // how much of the colour is gap fill
     if (gapFill > 0.0)
     {
+        // Judged from the whole edge, not a few pixels of it: the depth on
+        // the near side and the far side within one shift's reach. A
+        // narrow window flipped its answer from row to row on soft edges
+        // (dotted or comb-like edges). The fill fades in and out smoothly.
         float dw, dh;
         depthTex.GetDimensions(dw, dh);
-        float e = 2.0 / dw;
-        float nL = depthTex.SampleLevel(linClamp, suv - float2(e, 0.0), 0);
-        float nR = depthTex.SampleLevel(linClamp, suv + float2(e, 0.0), 0);
-        float nBg = min(nL, nR);
-        float jump = max(nL, nR) - nBg;
+        float px = 1.0 / dw;
         float nHit = dHit / max(s, 1e-6) + convergence;   // the depth the search settled on
-        // A real gap only opens where the depth steps sharply enough to leave
-        // a hole at least a few pixels wide. On a soft, gradual edge (fast,
-        // blurry depth models) the picture just stretches a little there;
-        // "filling" it flickered on and off from row to row (a jagged comb).
-        if (jump > 0.04 && s * jump * dw > 6.0)
+        float nL1 = depthTex.SampleLevel(linClamp, suv - float2(1.5 * px, 0.0), 0);
+        float nR1 = depthTex.SampleLevel(linClamp, suv + float2(1.5 * px, 0.0), 0);
+        float dir = nL1 < nR1 ? -1.0 : 1.0;               // toward the far side
+        float reach = s + 2.0 * px;
+        float nNear = nHit, nFar = nHit;
+        [unroll] for (int k = 1; k <= 4; k++)
         {
-            float f = saturate((nHit - nBg) / jump);       // 0 = background, 1 = object
-            if (f > 0.15 && f < 0.85)                      // on the wall: inside a gap
+            float t = k * 0.25 * reach;
+            nNear = max(nNear, depthTex.SampleLevel(linClamp, suv - float2(dir * t, 0.0), 0));
+            nFar  = min(nFar,  depthTex.SampleLevel(linClamp, suv + float2(dir * t, 0.0), 0));
+        }
+        float range = max(nNear - nFar, 1e-6);
+        float f = saturate((nHit - nFar) / range);         // 0 = background, 1 = object
+        float gapPx = s * range * dw;                      // how wide a gap this edge opens
+        // Only real gaps (a few pixels or more), only on the steep "wall" between the two depths.
+        float w = smoothstep(4.0, 8.0, gapPx) * smoothstep(0.08, 0.2, f) * (1.0 - smoothstep(0.8, 0.92, f)) * gapFill;
+        if (w > 0.0)
+        {
+            // Where the background starts, then mirrored into it by how far into the gap this pixel is.
+            float tb = reach;
+            [unroll] for (int b = 4; b >= 1; b--)
             {
-                float dir = nL < nR ? -1.0 : 1.0;          // toward the background
-                float gapW = s * jump;                     // the gap's width
-                float2 p = suv + float2(dir * (e + f * gapW), 0.0);
-                float np = depthTex.SampleLevel(linClamp, p, 0);
-                if (np < nBg + jump * 0.3)
-                {
-                    col = lerp(col, Fetch(p, foot), gapFill);
-                    cpos = p;
-                    filled = gapFill;
-                }
+                float t = b * 0.25 * reach;
+                if (depthTex.SampleLevel(linClamp, suv + float2(dir * t, 0.0), 0) <= nFar + 0.25 * range) tb = t;
             }
+            float2 p = suv + float2(dir * (tb + f * s * range), 0.0);
+            col = lerp(col, Fetch(p, foot), w);
+            if (w > 0.5) cpos = p;
+            filled = w;
         }
     }
 
