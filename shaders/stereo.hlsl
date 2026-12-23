@@ -440,7 +440,11 @@ float4 PSStereo(VSOut i) : SV_Target
         float nBg = min(nL, nR);
         float jump = max(nL, nR) - nBg;
         float nHit = dHit / max(s, 1e-6) + convergence;   // the depth the search settled on
-        if (jump > 0.04)
+        // A real gap only opens where the depth steps sharply enough to leave
+        // a hole at least a few pixels wide. On a soft, gradual edge (fast,
+        // blurry depth models) the picture just stretches a little there;
+        // "filling" it flickered on and off from row to row (a jagged comb).
+        if (jump > 0.04 && s * jump * dw > 6.0)
         {
             float f = saturate((nHit - nBg) / jump);       // 0 = background, 1 = object
             if (f > 0.15 && f < 0.85)                      // on the wall: inside a gap
