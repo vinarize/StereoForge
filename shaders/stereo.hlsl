@@ -30,7 +30,7 @@ cbuffer Params : register(b0)
     float  sbsTab;       // pass-through input: 1 = top-and-bottom instead of side by side
     float  gapFill;      // 0..1: fill the gaps behind objects from the background side instead of smearing the edge
     float  sharpen;      // 0..1: sharpen the shifted eye(s), against the slight blur of resampling
-    float  edgeGrow;     // AI depth: pixels to grow near edges by, sideways (0..4)
+    float  edgeGrow;     // AI depth: pixels to grow near edges by, sideways (0..8)
 };
 
 // Fades the outer edge of each eye's view (the left edge of the left eye's,
@@ -159,7 +159,7 @@ float PSGrowDepth(VSOut i) : SV_Target
     int2 p = int2(i.pos.xy);
     float n = depthTex.Load(int3(p, 0));
     int r = (int)edgeGrow;
-    [unroll] for (int k = 1; k <= 4; k++)
+    [unroll] for (int k = 1; k <= 8; k++)
     {
         if (k <= r)
         {

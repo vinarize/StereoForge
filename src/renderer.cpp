@@ -406,7 +406,9 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     p.sbsTab = cfg.sbsTab ? 1.0f : 0.0f;
     p.gapFill = cfg.gapFill;
     p.sharpen = cfg.shiftSharpen;
-    p.edgeGrow = (float)cfg.edgeGrow;
+    // In the depth model's pixels: a 518-wide model needs about twice the
+    // growth (in output pixels) of a 1024-wide one, its edges being that much coarser.
+    p.edgeGrow = m_guideW > 0 ? std::min(8.0f, std::round(cfg.edgeGrow * (float)m_fullW / (float)m_guideW)) : 0.0f;
     {
         const auto rects = cfg.FlatRectList();
         p.rectCount = (int)std::min<size_t>(rects.size(), 8);
@@ -592,7 +594,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     // object's outermost pixels counted as background and stayed behind when
     // it shifted: a thin copy of its outline on the far side of the gap.
     ID3D11ShaderResourceView* stereoDepth = m_depthFullSrv.Get();
-    if (m_haveDepth && !m_gameLive && cfg.edgeGrow > 0 && m_psGrow && m_depthGrowRtv)
+    if (m_haveDepth && !m_gameLive && cfg.edgeGrow > 0.0f && m_psGrow && m_depthGrowRtv)
     {
         SetParams(0, 0, 0, 0, 0, cfg, showDepth);
         ID3D11ShaderResourceView* srvs[2] = { nullptr, m_depthFullSrv.Get() };
