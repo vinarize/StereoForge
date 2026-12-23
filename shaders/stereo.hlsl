@@ -32,6 +32,7 @@ cbuffer Params : register(b0)
     float  sharpen;      // 0..1: sharpen the shifted eye(s), against the slight blur of resampling
     float  edgeGrow;     // AI depth: pixels to grow near edges by, sideways (0..8)
     float  edgeSmooth;   // AI depth: up-and-down smoothing (Gaussian sigma, pixels)
+    float  memOn;        // background memory: 1 = gaps take what was seen there before
 };
 
 // Fades the outer edge of each eye's view (the left edge of the left eye's,
@@ -76,6 +77,9 @@ Texture2D<float> depthTex : register(t1);   // low-res depth (upsample pass) or 
 Texture2D        guideTex : register(t2);   // the small picture the depth was made from
 Texture2D        curTex   : register(t3);   // motion compensation: the current picture, as small as the guide
 Texture2D<float2> motionTex : register(t4); // motion compensation: where each block of the current picture was in the guide (UV)
+Texture2D        memTex   : register(t5);   // background memory: colour (linear) and depth (a) of what was last seen at each spot
+Texture2D<float> memConf  : register(t6);   // background memory: how much to trust it (1 = seen this frame, fades while covered)
+Texture2D        globalTex : register(t7);  // background memory: the camera's motion since the last frame (xy), a cut (z)
 
 struct VSOut
 {
@@ -336,6 +340,86 @@ float3 FetchSurface(float2 p, float2 foot, float nRef)
     return acc / wsum;
 }
 
+// ---------------------------------------------------------------------------
+// Background memory. Each frame, every spot of the picture where the
+// background is visible is remembered (colour and depth); where something
+// nearer now covers it, the old memory is kept (fading slowly), moved along
+// with the camera. Gaps in the shifted eye then show the real background
+// instead of a stretched edge.
+
+// The camera's motion since the last frame: the typical motion of the
+// picture's blocks (only blocks that moved count, then a trimmed average),
+// and whether the picture changed completely (a cut).
+float4 PSGlobalMotion(VSOut i) : SV_Target
+{
+    float bw, bh;
+    motionTex.GetDimensions(bw, bh);
+    float2 sum = 0.0;
+    float moving = 0.0, total = 0.0;
+    [loop] for (int y = 0; y < (int)bh; y++)
+        [loop] for (int x = 0; x < (int)bw; x++)
+        {
+            float2 o = motionTex.Load(int3(x, y, 0));
+            total += 1.0;
+            if (any(o != 0.0)) { sum += o; moving += 1.0; }
+        }
+    float2 g = 0.0;
+    if (moving > 0.25 * total)
+    {
+        float2 m = sum / moving;
+        float2 s2 = 0.0;
+        float n2 = 0.0;
+        [loop] for (int y2 = 0; y2 < (int)bh; y2++)
+            [loop] for (int x2 = 0; x2 < (int)bw; x2++)
+            {
+                float2 o = motionTex.Load(int3(x2, y2, 0));
+                if (any(o != 0.0) && all(abs(o - m) < 3.0 * guideTexel)) { s2 += o; n2 += 1.0; }
+            }
+        g = n2 > 0.5 * moving ? s2 / n2 : m;
+    }
+    float diff = 0.0;
+    [loop] for (int gy = 0; gy < 18; gy++)
+        [loop] for (int gx = 0; gx < 32; gx++)
+        {
+            float2 p = float2((gx + 0.5) / 32.0, (gy + 0.5) / 18.0);
+            diff += abs(Luma(curTex.SampleLevel(linClamp, p, 0).rgb) - Luma(guideTex.SampleLevel(linClamp, p + g, 0).rgb));
+        }
+    return float4(g, diff / 576.0 > 0.12 ? 1.0 : 0.0, 0.0);
+}
+
+struct MemOut
+{
+    float4 colour : SV_Target0;   // rgb linear, a = depth
+    float  conf   : SV_Target1;
+};
+
+// Reads last frame's memory (memTex/memConf), writes this frame's.
+MemOut PSMemUpdate(VSOut i)
+{
+    float2 uv = i.uv;
+    float4 gl = globalTex.Load(int3(0, 0, 0));
+    float2 pu = uv + gl.xy;                       // where this spot was last frame
+    float4 prev = memTex.SampleLevel(linClamp, pu, 0);
+    float pk = memConf.SampleLevel(linClamp, pu, 0);
+    if (any(pu < 0.0) || any(pu > 1.0) || gl.z > 0.5) pk = 0.0;
+    float n = depthTex.SampleLevel(pointClamp, uv, 0);
+    float dw, dh;
+    depthTex.GetDimensions(dw, dh);
+    float3 c = Fetch(uv, float2(1.0 / dw, 1.0 / dh));
+    MemOut o;
+    if (n <= prev.a + 0.04 || pk < 0.05)
+    {
+        o.colour = float4(c, n);                  // visible now (or nothing remembered): remember it
+        o.conf = 1.0;
+    }
+    else
+    {
+        o.colour = prev;                          // covered by something nearer: keep what was behind
+        o.conf = pk * 0.985;                      // fading (about a second at 60 fps to half)
+    }
+    return o;
+}
+
 float4 PSStereo(VSOut i) : SV_Target
 {
     float2 uv = i.uv;
@@ -421,6 +505,9 @@ float4 PSStereo(VSOut i) : SV_Target
 
     float2 suv = float2(uv.x - eyeSign * dHit, uv.y);
     float3 col = FetchSurface(suv, foot, dHit / max(s, 1e-6) + convergence);
+    // How far the source position moves per screen pixel: about 1 on real
+    // content, near 0 where a gap is being stretched from a few pixels.
+    float advance = abs(ddx(suv.x)) / max(foot.x, 1e-6);
 
     // Gaps behind objects. Where the eye looks past an object at background
     // the flat picture never showed, the search lands on the steep "wall"
@@ -429,13 +516,11 @@ float4 PSStereo(VSOut i) : SV_Target
     // background from just beyond the edge, mirrored, so it continues the
     // background's own texture.
     float2 cpos = suv;    // where this pixel's colour came from (moves into the background when a gap is filled)
-    float  filled = 0.0;  // how much of the colour is gap fill
-    if (gapFill > 0.0)
+    float  filled = 0.0;  // how much of the colour is gap fill or memory
+    if (gapFill > 0.0 || memOn > 0.0)
     {
         // Judged from the whole edge, not a few pixels of it: the depth on
-        // the near side and the far side within one shift's reach. A
-        // narrow window flipped its answer from row to row on soft edges
-        // (dotted or comb-like edges). The fill fades in and out smoothly.
+        // the near side and the far side within one shift's reach.
         float dw, dh;
         depthTex.GetDimensions(dw, dh);
         float px = 1.0 / dw;
@@ -454,13 +539,36 @@ float4 PSStereo(VSOut i) : SV_Target
         float range = max(nNear - nFar, 1e-6);
         float f = saturate((nHit - nFar) / range);         // 0 = background, 1 = object
         float gapPx = s * range * dw;                      // how wide a gap this edge opens
-        // Only real gaps (a few pixels or more), only on the side of an object
-        // where this eye can see behind it (the other side is covered, never
-        // a gap: filling there drew lines inside faces), and only on the lower
-        // part of the "wall" between the two depths: higher up it is usually
-        // real, softly-edged content such as an ear, which was being erased.
+        // Gaps only open on the side of an object where this eye sees behind it.
         float side = (dir == -eyeSign) ? 1.0 : 0.0;
-        float w = smoothstep(4.0, 8.0, gapPx) * smoothstep(0.05, 0.12, f) * (1.0 - smoothstep(0.55, 0.7, f)) * gapFill * side;
+
+        // Background memory first: the real background, seen there in an
+        // earlier frame (before the object moved over it, or the camera
+        // moved). Anywhere on the wall except the object itself, but in its
+        // middle only where the picture is clearly being stretched (a soft
+        // edge like an ear maps about one to one and is kept).
+        if (memOn > 0.0)
+        {
+            float stretched = max(1.0 - smoothstep(0.4, 0.8, advance), smoothstep(0.92, 0.96, f));
+            float wm = smoothstep(4.0, 8.0, gapPx) * smoothstep(0.0, 0.05, f) * (1.0 - smoothstep(0.95, 1.0, f)) * side * stretched;
+            if (wm > 0.0)
+            {
+                float2 ub = float2(uv.x - eyeSign * s * (nFar - convergence), uv.y);   // the background point behind this pixel
+                float4 m = memTex.SampleLevel(linClamp, ub, 0);
+                float mk = memConf.SampleLevel(linClamp, ub, 0);
+                float valid = mk * (1.0 - smoothstep(0.05, 0.12, abs(m.a - nFar)));
+                float a = wm * valid;
+                col = lerp(col, m.rgb, a);
+                filled = a;
+                if (a > 0.5) cpos = ub;
+            }
+        }
+
+        // Then (if on) mirrored gap fill for what memory didn't cover: only
+        // real gaps, and only the lower part of the wall (higher up is
+        // usually softly-edged content such as an ear).
+        float w = smoothstep(4.0, 8.0, gapPx) * smoothstep(0.05, 0.12, f) * (1.0 - smoothstep(0.55, 0.7, f)) * gapFill * side
+                * (1.0 - filled);
         if (w > 0.0)
         {
             // Where the background starts, then mirrored into it by how far into the gap this pixel is.
@@ -473,7 +581,7 @@ float4 PSStereo(VSOut i) : SV_Target
             float2 p = suv + float2(dir * (tb + f * s * range), 0.0);
             col = lerp(col, Fetch(p, foot), w);
             if (w > 0.5) cpos = p;
-            filled = w;
+            filled = max(filled, w);
         }
     }
 

@@ -55,6 +55,7 @@ private:
 
     bool EnsureSource(UINT w, UINT h);
     bool EnsureMotion(int mw, int mh, int lowW, int lowH);
+    bool EnsureMemory();
     void DrawEyes(const Config& cfg, bool showDepth, ID3D11ShaderResourceView* stereoDepth, UINT eyeW, UINT eyeH);
     bool m_testScene = false;
     UINT m_testW = 0, m_testH = 0;
@@ -73,7 +74,7 @@ private:
     std::wstring m_adapterName;
 
     ComPtr<ID3D11VertexShader> m_vs;
-    ComPtr<ID3D11PixelShader>  m_psDown, m_psUp, m_psStereo, m_psGame, m_psCopySbs, m_psGrow, m_psMotion, m_psWarp, m_psSmoothV;
+    ComPtr<ID3D11PixelShader>  m_psDown, m_psUp, m_psStereo, m_psGame, m_psCopySbs, m_psGrow, m_psMotion, m_psWarp, m_psSmoothV, m_psMemUpdate, m_psGlobal;
     bool m_gameLive = false;
     float m_eyeScale = 1.0f;
     bool  m_previewShifted = false;   // both halves show the shifted eye (flat), for tuning
@@ -83,6 +84,7 @@ public:
     bool PreviewShifted() const { return m_previewShifted; }
     void SetDominanceOverride(float d) { m_domOverride = d; }
     bool MotionCompActive() const { return m_mcActive; }
+    bool MemoryActive() const { return m_memActive; }
 private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     bool m_havePrevGame = false;
     ComPtr<ID3D11Texture2D> m_depthPrev;
@@ -117,6 +119,19 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     ComPtr<ID3D11ShaderResourceView> m_curSrv, m_motionSrv, m_depthWarpSrv;
     int m_mcW = 0, m_mcH = 0, m_mcLowW = 0, m_mcLowH = 0;
     bool m_mcActive = false;
+    // Background memory (see the shader): last frame's small picture, the
+    // camera's motion since, and two copies of the memory (read one, write the other).
+    ComPtr<ID3D11Texture2D>          m_prevCur, m_motion2, m_global;
+    ComPtr<ID3D11ShaderResourceView> m_prevCurSrv, m_motion2Srv, m_globalSrv;
+    ComPtr<ID3D11RenderTargetView>   m_motion2Rtv, m_globalRtv;
+    bool m_havePrevCur = false;
+    ComPtr<ID3D11Texture2D>          m_mem[2], m_memK[2];
+    ComPtr<ID3D11RenderTargetView>   m_memRtv[2], m_memKRtv[2];
+    ComPtr<ID3D11ShaderResourceView> m_memSrv[2], m_memKSrv[2];
+    UINT m_memW = 0, m_memH = 0;
+    int  m_memIdx = 0;
+    bool m_memActive = false;
+    ID3D11RenderTargetView* m_secondRtv = nullptr;   // a second target for the next Draw (memory update)
     LARGE_INTEGER m_lastFeed{};      // when the depth engine was last fed
 
     // the depth map as it came from the model, and the picture it was made from

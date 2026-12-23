@@ -100,6 +100,7 @@ Check with **Ctrl+Alt+D** (depth view): near things should be white, far things 
 | Ctrl+Alt+M | Depth follows movement (motion compensation) on/off (two tones = on, one = off) |
 | Ctrl+Alt+G | Fill gaps behind objects on/off (two tones = on, one = off) |
 | Ctrl+Alt+V | Show only the shifted eye, flat, for tuning (two tones = on, one = off) |
+| Ctrl+Alt+R | Background memory for gaps on/off (two tones = on, one = off) |
 | Ctrl+Alt+PgUp / PgDn | game depth: more depth up close / in the distance |
 | Ctrl+Alt+Q | quit StereoForge |
 
@@ -176,6 +177,12 @@ It won't for games with anti-cheat.
   pixel covers (each eye is half the screen's width on the Odyssey), so fine detail doesn't shimmer.
 - **Show only the shifted eye** (tray menu > Dominant eye): both eyes show the shifted eye, flat, so you can
   judge it while moving the sliders.
+- **Background memory** (tray menu > Remember the background for gaps behind objects, `gap_memory`, on by
+  default, Ctrl+Alt+R): the shifted eye sees slightly behind objects, where the flat picture shows nothing.
+  StereoForge remembers the background from earlier frames (before a person moved over it, or the camera
+  moved, following the camera's motion) and shows that real background in those gaps instead of
+  stretching the edge. Where nothing was ever seen (someone standing still), the edge is still stretched.
+  Softly-edged things like ears and hair fringes are kept. Not used with the game's own depth.
 - **Gap filling** (tray menu > Fill gaps behind objects, `gap_fill`, off by default): the gaps that open up
   behind objects are filled from the background's own texture instead of stretching the object's edge
   across them. It can help on big gaps over plain, even backgrounds, but where the depth model's edges are

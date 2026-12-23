@@ -79,6 +79,7 @@ struct Config
     float ghostReduce = 0.0f;  // 0..1: softer blacks and highlights, less ghosting between the eyes
     bool  sbsTab = false;      // side-by-side pass-through input is top-and-bottom instead
     bool  motionComp = true;   // AI depth follows motion in the picture (no delay)
+    bool  gapMemory = true;    // gaps behind objects show background remembered from earlier frames
     float dominance = 0.8f;    // with a dominant eye: the other eye's share of the 3D shift (1 = all, 0.5 = even)
     float gapFill = 0.0f;      // 0..1: gaps behind objects filled from the background instead of stretched (off by default)
     float shiftSharpen = 0.4f;   // 0..1: light sharpening of the shifted eye(s)

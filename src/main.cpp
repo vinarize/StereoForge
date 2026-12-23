@@ -46,7 +46,7 @@ namespace
     enum : int
     {
         HK_TOGGLE = 1, HK_DEPTH_UP, HK_DEPTH_DOWN, HK_POP_MORE, HK_POP_LESS,
-        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS, HK_SAVE_FRAME, HK_TEST, HK_AB, HK_MOTION, HK_GAP, HK_PREVIEW,
+        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS, HK_SAVE_FRAME, HK_TEST, HK_AB, HK_MOTION, HK_GAP, HK_PREVIEW, HK_MEMORY,
     };
     enum : UINT
     {
@@ -64,7 +64,7 @@ namespace
         ID_PROF_EXP_FIRST = 1300,   // + index into g.profMenu
         ID_PROF_IMPORT = 1299,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
-        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL,
+        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_GAP_MEMORY,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -1353,6 +1353,8 @@ namespace
         else
             AppendMenuW(m, MF_STRING | (g.sbsNext ? MF_CHECKED : 0), ID_SBS, L"The next window I start is side-by-side 3D (game or video)");
         AppendMenuW(m, MF_STRING | (g.cfg.sbsTab ? MF_CHECKED : 0), ID_SBS_TAB, L"...that 3D is top-and-bottom, not side by side");
+        AppendMenuW(m, MF_STRING | (g.cfg.gapMemory ? MF_CHECKED : 0), ID_GAP_MEMORY,
+                    L"Remember the background for gaps behind objects");
         AppendMenuW(m, MF_STRING | (g.cfg.gapFill > 0.0f ? MF_CHECKED : 0), ID_GAP_FILL,
                     L"Fill gaps behind objects (instead of stretching)");
         AppendMenuW(m, MF_STRING | (g.cfg.motionComp ? MF_CHECKED : 0), ID_MOTION_COMP,
@@ -1549,6 +1551,13 @@ namespace
                     ? L"Showing only the shifted eye, flat in both eyes: judge its quality while you move the sliders. Same item to go back to 3D."
                     : L"Back to 3D.");
             }
+            else if (id == ID_GAP_MEMORY)
+            {
+                const Config old = g.cfg;
+                g.cfg.gapMemory = !g.cfg.gapMemory;
+                SaveSettings();
+                SettingsChanged(old);
+            }
             else if (id == ID_GAP_FILL)
             {
                 const Config old = g.cfg;
@@ -1656,6 +1665,15 @@ namespace
             Log("Hotkey: gap fill %s", g.cfg.gapFill > 0.0f ? "on" : "off (stretch)");
             break;
         }
+        case HK_MEMORY:
+        {
+            const Config old = g.cfg;
+            g.cfg.gapMemory = !g.cfg.gapMemory;
+            SaveSettings(); SettingsChanged(old);
+            Tones(g.cfg.gapMemory ? 2 : 1);
+            Log("Hotkey: background memory %s", g.cfg.gapMemory ? "on" : "off");
+            break;
+        }
         case HK_PREVIEW:
             g.renderer.SetPreviewShifted(!g.renderer.PreviewShifted());
             Tones(g.renderer.PreviewShifted() ? 2 : 1);
@@ -1724,6 +1742,7 @@ namespace
             { HK_MOTION,     MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'M',      "Ctrl+Alt+M" },
             { HK_GAP,        MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G',      "Ctrl+Alt+G" },
             { HK_PREVIEW,    MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V',      "Ctrl+Alt+V" },
+            { HK_MEMORY,     MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'R',      "Ctrl+Alt+R" },
     };
 
     // Some games (DOOM: The Dark Ages among them) switch off other programs'
@@ -2126,14 +2145,16 @@ namespace
                     L"Output:  %ls\n"
                     L"3D: depth %.2f%%, pop-out %.0f%%, close-up %.0f%%\n"
                     L"Eyes:    %ls\n"
-                    L"Depth follows movement: %ls",
+                    L"Depth follows movement: %ls\n"
+                    L"Background memory: %ls",
                     WindowTitle(g.target).substr(0, 44).c_str(),
                     exe.c_str(), g.profile.empty() ? L" (main settings)" : L" (its own settings)",
                     g.fps, depthLine.c_str(), perRender,
                     outLine,
                     g.cfg.strength * 100.0f, (1.0f - g.cfg.convergence) * 100.0f, g.cfg.gunPop * 100.0f,
                     eyesLine,
-                    g.renderer.MotionCompActive() ? L"on" : !g.cfg.motionComp ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth");
+                    g.renderer.MotionCompActive() ? L"on" : !g.cfg.motionComp ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth",
+                    g.renderer.MemoryActive() ? L"on" : !g.cfg.gapMemory ? L"off" : g.gameDepth.Live() ? L"off (game depth)" : L"waiting for depth");
                 g.stats.SetText(t);
             }
             UpdateTooltip();
@@ -2299,7 +2320,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v48 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v49 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
