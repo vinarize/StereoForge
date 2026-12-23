@@ -2272,9 +2272,9 @@ namespace
                 else
                 {
                     const float gain = g.renderer.RealDepthGain();
-                    swprintf_s(realLine, L"on, %.0f s ago (agreement %.2f)\n         %.1fx the slider's depth%ls, metric model %.0f ms",
-                               g.metric.SecondsSinceFit(), g.metric.Quality(), gain,
-                               gain > 1.5f ? L" (far depth rolled off)" : L"", g.metric.MetricMs());
+                    swprintf_s(realLine, L"on, %.0f s ago (agreement %.2f)\n         %.0f%% of the slider's depth%ls, metric model %.0f ms",
+                               g.metric.SecondsSinceFit(), g.metric.Quality(), gain * 100.0f,
+                               gain >= 0.999f ? L" (a deep scene)" : L" (a shallow scene)", g.metric.MetricMs());
                 }
                 swprintf_s(t,
                     L"Game:    %ls\n"

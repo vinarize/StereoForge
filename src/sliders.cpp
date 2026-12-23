@@ -14,7 +14,7 @@ namespace
                                      L"Speed: eye resolution (set when you let go)", L"Speed: AI depth updates a second", L"Quality: search steps (cleaner outlines)",
                                      L"HUD depth (in front of the screen)", L"Edge fade (floating window)", L"Ghosting reduction",
                                      L"Dominant eye: the other eye's share of the 3D", L"Gap filling behind objects", L"Sharpen the shifted eye",
-                                     L"Real-world depth: roundness (1 = true to life)" };
+                                     L"Real-world depth: roundness (higher = more scenes at full depth)" };
     const int kResetId = 900;
     const int kRange = 1000;
 

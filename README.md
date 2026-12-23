@@ -185,17 +185,17 @@ It won't for games with anti-cheat.
   Softly-edged things like ears and hair fringes are kept. Not used with the game's own depth.
 - **Real-world depth** (tray menu > Real-world depth, `real_depth`, off by default; AI depth only): the
   fast depth models only know "nearer or farther", so every scene gets the same amount of depth, and a
-  close-up face ends up as deep as a whole landscape. With this on, a metric depth model (Depth Anything 3
-  Metric Large, about 730 MB, downloaded from the tray menu and checked by SHA-256) looks at the picture
-  every 1.5 seconds (`real_depth_every`) and at every scene cut, and measures how deep the scene really is.
-  The depth is then shaped like the real scene, scaled down: `roundness` (slider, default 35%) is how much
-  of true-to-life depth you get, where 100% is a scaled copy of the real scene with your eye spacing
-  (`ipd_mm`, default 63). The strength slider becomes the most depth allowed: what would go past it is
-  rolled off smoothly, the far end landing exactly on the limit. Convergence still picks what's at the
-  screen. This shape doesn't depend on how far you sit (leaning in or back scales the scene and its depth
-  together), so no head tracking is needed. Each calibration costs the graphics card a few tens of
-  milliseconds; the stats window shows when it last fitted and how well. The screen's width comes from
-  Windows (`screen_width_mm` to set it yourself).
+  close-up that really spans a few centimetres ends up as deep as a whole landscape. With this on, a metric
+  depth model (Depth Anything 3 Metric Large, about 730 MB, downloaded from the tray menu and checked by
+  SHA-256) looks at the picture every 1.5 seconds (`real_depth_every`) and at every scene cut, and measures
+  how deep the scene really is. Deep scenes keep the strength slider's full depth; really shallow ones get
+  less, in proportion. `roundness` (slider, default 35%) sets where that starts: higher keeps more scenes at
+  full depth (100% = a scaled copy of the real scene with your eye spacing, `ipd_mm`, default 63). It never
+  adds depth past the slider's: steepening the depth around the screen tears soft edges like ears and hair.
+  This doesn't depend on how far you sit (leaning in or back scales the scene and its depth together), so
+  no head tracking is needed. Each calibration costs the graphics card about 50 milliseconds; the stats
+  window shows when it last fitted, how well, and how much of the slider's depth the scene gets. The
+  screen's width comes from Windows (`screen_width_mm` to set it yourself).
 - **Gap filling** (tray menu > Fill gaps behind objects, `gap_fill`, off by default): the gaps that open up
   behind objects are filled from the background's own texture instead of stretching the object's edge
   across them. It can help on big gaps over plain, even backgrounds, but where the depth model's edges are

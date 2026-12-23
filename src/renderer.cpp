@@ -454,7 +454,11 @@ void Renderer::UploadDepth(const DepthResult& r, const Config& cfg)
     {
         const float conv = std::clamp(cfg.convergence, 0.02f, 0.98f);
         const float rangeMm = 2.0f * cfg.strength * cfg.outputWidthMm;   // both eyes' shift across the whole 0..1 depth range
-        const float gain = cfg.roundness * cfg.ipdMm / (rangeMm * (conv + m_metric->R()));
+        // Never more than the slider's own (linear) depth: a steeper curve
+        // around the screen depth snaps soft edges (ears, hair) to near or
+        // far, which tears them off. So real-world depth only takes depth
+        // away, from scenes that really are shallow.
+        const float gain = std::min(1.0f, cfg.roundness * cfg.ipdMm / (rangeMm * (conv + m_metric->R())));
         m_realGain = gain;
         // A table (the depth is 0..1): fast, and the same curve for every pixel.
         float lut[1025];
