@@ -73,6 +73,8 @@ SamplerState pointClamp : register(s1);
 Texture2D        srcColor : register(t0);   // the game's frame
 Texture2D<float> depthTex : register(t1);   // low-res depth (upsample pass) or refined depth (stereo pass)
 Texture2D        guideTex : register(t2);   // the small picture the depth was made from
+Texture2D        curTex   : register(t3);   // motion compensation: the current picture, as small as the guide
+Texture2D<float2> motionTex : register(t4); // motion compensation: where each block of the current picture was in the guide (UV)
 
 struct VSOut
 {
@@ -144,6 +146,88 @@ float PSUpsample(VSOut i) : SV_Target
     // Bands for subtitles and HUD: flat, at the screen.
     if (i.uv.y < flatTop || i.uv.y > 1.0 - flatBottom || InFlatRect(i.uv)) n = convergence + hudDepth;
     return n;
+}
+
+// ---------------------------------------------------------------------------
+// Motion compensation (AI depth). The depth map was made from an earlier frame
+// (guideTex); the picture on screen is newer (curTex). Find how each block of
+// the picture moved since then, and move the depth with it, so depth stays on
+// moving people instead of trailing a frame or two behind.
+
+float Luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+
+// Mean difference between a block of the current picture at c and the guide
+// at c + o (16 samples spread over 16 x 16 guide pixels).
+float BlockCost(float2 c, float2 o, float2 px)
+{
+    float sad = 0.0;
+    [unroll] for (int sy = 0; sy < 4; sy++)
+        [unroll] for (int sx = 0; sx < 4; sx++)
+        {
+            float2 p = c + (float2(sx, sy) - 1.5) * 4.0 * px;
+            sad += abs(Luma(curTex.SampleLevel(linClamp, p, 0).rgb) - Luma(guideTex.SampleLevel(linClamp, p + o, 0).rgb));
+        }
+    return sad / 16.0;
+}
+
+// One output pixel per 16 x 16 block: the offset (UV) to where it was.
+float2 PSMotion(VSOut i) : SV_Target
+{
+    float2 px = guideTexel;                    // one guide pixel
+    float2 c = i.uv;
+    const float bias = 0.0015;                 // per pixel of motion: still things stay still
+    float zero = BlockCost(c, 0.0, px);
+    float best = zero;
+    float2 bo = 0.0;
+    // Coarse: every other pixel within +-16 (about 3% of the width).
+    [loop] for (int oy = -16; oy <= 16; oy += 2)
+        [loop] for (int ox = -16; ox <= 16; ox += 2)
+        {
+            float2 o = float2(ox, oy);
+            float cost = BlockCost(c, o * px, px) + bias * length(o);
+            if (cost < best) { best = cost; bo = o; }
+        }
+    // Fine: the pixels around the best.
+    float2 cbo = bo;
+    [unroll] for (int fy = -1; fy <= 1; fy++)
+        [unroll] for (int fx = -1; fx <= 1; fx++)
+        {
+            float2 o = cbo + float2(fx, fy);
+            float cost = BlockCost(c, o * px, px) + bias * length(o);
+            if (cost < best) { best = cost; bo = o; }
+        }
+    // Not clearly better than standing still, or no good match at all (a cut,
+    // something new): keep the depth where it was.
+    if (best > zero - 0.004 || best > 0.08) bo = 0.0;
+    return bo * px;
+}
+
+// The depth map moved to the current picture. Each pixel tries the motion of
+// its own block and the eight around it, and takes the one whose colours match
+// best right here (so an object's edge follows the object, not the background).
+float PSWarpDepth(VSOut i) : SV_Target
+{
+    float2 uv = i.uv;
+    float2 px = guideTexel;
+    float bw, bh;
+    motionTex.GetDimensions(bw, bh);
+    int2 b0 = int2(floor(uv * float2(bw, bh)));
+    float2 best = 0.0;
+    float bestCost = 1e9;
+    [unroll] for (int by = -1; by <= 1; by++)
+        [unroll] for (int bx = -1; bx <= 1; bx++)
+        {
+            int2 b = clamp(b0 + int2(bx, by), int2(0, 0), int2((int)bw - 1, (int)bh - 1));
+            float2 o = motionTex.Load(int3(b, 0));
+            float cost = abs(Luma(curTex.SampleLevel(linClamp, uv, 0).rgb) - Luma(guideTex.SampleLevel(linClamp, uv + o, 0).rgb));
+            cost += abs(Luma(curTex.SampleLevel(linClamp, uv + float2(px.x, 0), 0).rgb) - Luma(guideTex.SampleLevel(linClamp, uv + o + float2(px.x, 0), 0).rgb));
+            cost += abs(Luma(curTex.SampleLevel(linClamp, uv - float2(px.x, 0), 0).rgb) - Luma(guideTex.SampleLevel(linClamp, uv + o - float2(px.x, 0), 0).rgb));
+            cost += abs(Luma(curTex.SampleLevel(linClamp, uv + float2(0, px.y), 0).rgb) - Luma(guideTex.SampleLevel(linClamp, uv + o + float2(0, px.y), 0).rgb));
+            cost += abs(Luma(curTex.SampleLevel(linClamp, uv - float2(0, px.y), 0).rgb) - Luma(guideTex.SampleLevel(linClamp, uv + o - float2(0, px.y), 0).rgb));
+            if (bx != 0 || by != 0) cost += 0.01;   // own block first, unless another clearly fits
+            if (cost < bestCost) { bestCost = cost; best = o; }
+        }
+    return depthTex.SampleLevel(linClamp, uv + best, 0);
 }
 
 // ---------------------------------------------------------------------------

@@ -61,7 +61,7 @@ namespace
         ID_PROF_EXP_FIRST = 1300,   // + index into g.profMenu
         ID_PROF_IMPORT = 1299,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
-        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_VIDEO_SYNC,
+        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_VIDEO_SYNC, ID_MOTION_COMP,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -1276,6 +1276,8 @@ namespace
         else
             AppendMenuW(m, MF_STRING | (g.sbsNext ? MF_CHECKED : 0), ID_SBS, L"The next window I start is side-by-side 3D (game or video)");
         AppendMenuW(m, MF_STRING | (g.cfg.sbsTab ? MF_CHECKED : 0), ID_SBS_TAB, L"...that 3D is top-and-bottom, not side by side");
+        AppendMenuW(m, MF_STRING | (g.cfg.motionComp ? MF_CHECKED : 0), ID_MOTION_COMP,
+                    L"Depth follows movement (motion compensation)");
         AppendMenuW(m, MF_STRING | (g.cfg.videoSync != 2 ? MF_CHECKED : 0), ID_VIDEO_SYNC,
                     g.cfg.videoSync == 1 ? L"Sync the picture with its depth (always on)"
                                          : L"Sync the picture with its depth (videos: browsers and players)");
@@ -1466,6 +1468,11 @@ namespace
                 Notify(g.renderer.PreviewShifted()
                     ? L"Showing only the shifted eye, flat in both eyes: judge its quality while you move the sliders. Same item to go back to 3D."
                     : L"Back to 3D.");
+            }
+            else if (id == ID_MOTION_COMP)
+            {
+                g.cfg.motionComp = !g.cfg.motionComp;
+                SaveSettings();
             }
             else if (id == ID_VIDEO_SYNC)
             {
@@ -1983,13 +1990,15 @@ namespace
                     L"Output:  %ls\n"
                     L"3D: depth %.2f%%, pop-out %.0f%%, close-up %.0f%%\n"
                     L"Eyes:    %ls\n"
-                    L"Video sync: %ls",
+                    L"Video sync: %ls\n"
+                    L"Depth follows movement: %ls",
                     WindowTitle(g.target).substr(0, 44).c_str(),
                     exe.c_str(), g.profile.empty() ? L" (main settings)" : L" (its own settings)",
                     g.fps, depthLine.c_str(), perRender,
                     outLine,
                     g.cfg.strength * 100.0f, (1.0f - g.cfg.convergence) * 100.0f, g.cfg.gunPop * 100.0f,
-                    eyesLine, syncLine);
+                    eyesLine, syncLine,
+                    g.renderer.MotionCompActive() ? L"on" : !g.cfg.motionComp ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth");
                 g.stats.SetText(t);
             }
             UpdateTooltip();
@@ -2119,7 +2128,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogInit(g.logPath);
     g_crashLog = CreateFileW(g.logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Log("StereoForge v40 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v41 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

@@ -190,27 +190,30 @@ bool Renderer::LoadShaders(const std::wstring& file)
         return true;
     };
 
-    ComPtr<ID3DBlob> vs, down, up, stereo, game, sbs, grow;
+    ComPtr<ID3DBlob> vs, down, up, stereo, game, sbs, grow, motion, warp;
     if (!compile("VSFull", "vs_5_0", vs) || !compile("PSDownscale", "ps_5_0", down) ||
         !compile("PSUpsample", "ps_5_0", up) || !compile("PSStereo", "ps_5_0", stereo) ||
         !compile("PSGameDepth", "ps_5_0", game) || !compile("PSCopySBS", "ps_5_0", sbs) ||
-        !compile("PSGrowDepth", "ps_5_0", grow))
+        !compile("PSGrowDepth", "ps_5_0", grow) || !compile("PSMotion", "ps_5_0", motion) ||
+        !compile("PSWarpDepth", "ps_5_0", warp))
         return false;
 
     ComPtr<ID3D11VertexShader> nvs;
-    ComPtr<ID3D11PixelShader> nd, nu, ns, ng, nc, ngr;
+    ComPtr<ID3D11PixelShader> nd, nu, ns, ng, nc, ngr, nm, nw;
     if (FAILED(m_dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, nvs.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(down->GetBufferPointer(), down->GetBufferSize(), nullptr, nd.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(up->GetBufferPointer(), up->GetBufferSize(), nullptr, nu.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(stereo->GetBufferPointer(), stereo->GetBufferSize(), nullptr, ns.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(game->GetBufferPointer(), game->GetBufferSize(), nullptr, ng.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(sbs->GetBufferPointer(), sbs->GetBufferSize(), nullptr, nc.GetAddressOf())) ||
-        FAILED(m_dev->CreatePixelShader(grow->GetBufferPointer(), grow->GetBufferSize(), nullptr, ngr.GetAddressOf())))
+        FAILED(m_dev->CreatePixelShader(grow->GetBufferPointer(), grow->GetBufferSize(), nullptr, ngr.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(motion->GetBufferPointer(), motion->GetBufferSize(), nullptr, nm.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(warp->GetBufferPointer(), warp->GetBufferSize(), nullptr, nw.GetAddressOf())))
     {
         m_shaderError = "creating shaders failed";
         return false;
     }
-    m_vs = nvs; m_psDown = nd; m_psUp = nu; m_psStereo = ns; m_psGame = ng; m_psCopySbs = nc; m_psGrow = ngr;
+    m_vs = nvs; m_psDown = nd; m_psUp = nu; m_psStereo = ns; m_psGame = ng; m_psCopySbs = nc; m_psGrow = ngr; m_psMotion = nm; m_psWarp = nw;
     Log("Shaders loaded (edge refinement: 4 halvings + 2 false-position; 2+2 on a dominant eye)");
     return true;
 }
@@ -243,6 +246,33 @@ bool Renderer::EnsureSource(UINT w, UINT h)
         return false;
     }
     m_srcW = w; m_srcH = h;
+    return true;
+}
+
+bool Renderer::EnsureMotion(int mw, int mh, int lowW, int lowH)
+{
+    if (m_cur && mw == m_mcW && mh == m_mcH && lowW == m_mcLowW && lowH == m_mcLowH) return true;
+    m_cur.Reset(); m_curRtv.Reset(); m_curSrv.Reset();
+    m_motion.Reset(); m_motionRtv.Reset(); m_motionSrv.Reset();
+    m_depthWarp.Reset(); m_depthWarpRtv.Reset(); m_depthWarpSrv.Reset();
+    m_mcW = m_mcH = m_mcLowW = m_mcLowH = 0;
+    auto make = [&](UINT w, UINT h, DXGI_FORMAT f, ComPtr<ID3D11Texture2D>& t, ComPtr<ID3D11RenderTargetView>& rtv,
+                    ComPtr<ID3D11ShaderResourceView>& srv) {
+        return SUCCEEDED(MakeTexture(m_dev.Get(), w, h, f, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                                     D3D11_USAGE_DEFAULT, 0, 0, t.GetAddressOf())) &&
+               SUCCEEDED(m_dev->CreateRenderTargetView(t.Get(), nullptr, rtv.GetAddressOf())) &&
+               SUCCEEDED(m_dev->CreateShaderResourceView(t.Get(), nullptr, srv.GetAddressOf()));
+    };
+    if (!make((UINT)mw, (UINT)mh, DXGI_FORMAT_R8G8B8A8_UNORM, m_cur, m_curRtv, m_curSrv) ||
+        !make((UINT)((mw + 15) / 16), (UINT)((mh + 15) / 16), DXGI_FORMAT_R16G16_FLOAT, m_motion, m_motionRtv, m_motionSrv) ||
+        !make((UINT)lowW, (UINT)lowH, DXGI_FORMAT_R32_FLOAT, m_depthWarp, m_depthWarpRtv, m_depthWarpSrv))
+    {
+        Log("Renderer: motion compensation unavailable (couldn't make its textures)");
+        m_cur.Reset();
+        return false;
+    }
+    m_mcW = mw; m_mcH = mh; m_mcLowW = lowW; m_mcLowH = lowH;
+    Log("Renderer: motion compensation ready (%d x %d picture, %d x %d blocks)", mw, mh, (mw + 15) / 16, (mh + 15) / 16);
     return true;
 }
 
@@ -458,8 +488,8 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
 void Renderer::Draw(ID3D11RenderTargetView* rtv, float x, float y, float w, float h,
                     ID3D11PixelShader* ps, ID3D11ShaderResourceView* const* srvs, UINT count)
 {
-    ID3D11ShaderResourceView* none[3] = {};
-    m_ctx->PSSetShaderResources(0, 3, none);
+    ID3D11ShaderResourceView* none[5] = {};
+    m_ctx->PSSetShaderResources(0, 5, none);   // nothing bound for reading may be drawn into
     m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
     D3D11_VIEWPORT vp{ x, y, w, h, 0.0f, 1.0f };
     m_ctx->RSSetViewports(1, &vp);
@@ -656,11 +686,35 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         }
     }
 
+    // 2c. Motion compensation: move the depth (made from an earlier frame) to
+    // where things are in the picture now. Each 16 x 16 block of the small
+    // picture is matched against the depth's own picture, and the depth
+    // follows; where nothing matches well it stays put.
+    ID3D11ShaderResourceView* upDepth = m_depthLowSrv.Get();
+    ID3D11ShaderResourceView* upGuide = m_guideSrv.Get();
+    m_mcActive = false;
+    if (cfg.motionComp && m_haveDepth && !m_gameLive && m_psMotion && m_psWarp && m_depthLowSrv && m_guideSrv &&
+        m_guideW == mw && m_guideH == mh && EnsureMotion(mw, mh, m_lowW, m_lowH))
+    {
+        const int bw = (mw + 15) / 16, bh = (mh + 15) / 16;
+        SetParams(0, 0, 1.0f / mw, 1.0f / mh, 0, cfg, false);
+        ID3D11ShaderResourceView* s1[1] = { m_srcUnorm.Get() };
+        Draw(m_curRtv.Get(), 0, 0, (float)mw, (float)mh, m_psDown.Get(), s1, 1);
+        SetParams(1.0f / m_lowW, 1.0f / m_lowH, 1.0f / mw, 1.0f / mh, 0, cfg, false);
+        ID3D11ShaderResourceView* s2[4] = { nullptr, nullptr, m_guideSrv.Get(), m_curSrv.Get() };
+        Draw(m_motionRtv.Get(), 0, 0, (float)bw, (float)bh, m_psMotion.Get(), s2, 4);
+        ID3D11ShaderResourceView* s3[5] = { nullptr, m_depthLowSrv.Get(), m_guideSrv.Get(), m_curSrv.Get(), m_motionSrv.Get() };
+        Draw(m_depthWarpRtv.Get(), 0, 0, (float)m_lowW, (float)m_lowH, m_psWarp.Get(), s3, 5);
+        upDepth = m_depthWarpSrv.Get();
+        upGuide = m_curSrv.Get();   // the depth now belongs to this picture
+        m_mcActive = true;
+    }
+
     // 3. Refine the depth to the picture's edges (half the eye's resolution).
     if (m_haveDepth && !m_gameLive)
     {
         SetParams(1.0f / m_lowW, 1.0f / m_lowH, 1.0f / m_guideW, 1.0f / m_guideH, 0, cfg, showDepth);
-        ID3D11ShaderResourceView* srvs[3] = { m_srcUnorm.Get(), m_depthLowSrv.Get(), m_guideSrv.Get() };
+        ID3D11ShaderResourceView* srvs[3] = { m_srcUnorm.Get(), upDepth, upGuide };
         Draw(m_depthFullRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psUp.Get(), srvs, 3);
     }
 
@@ -698,8 +752,8 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     }
     m_eyeScale = 1.0f;
 
-    ID3D11ShaderResourceView* none[3] = {};
-    m_ctx->PSSetShaderResources(0, 3, none);
+    ID3D11ShaderResourceView* none[5] = {};
+    m_ctx->PSSetShaderResources(0, 5, none);
     ID3D11RenderTargetView* noRtv = nullptr;
     m_ctx->OMSetRenderTargets(1, &noRtv, nullptr);
     m_ctx->Flush();   // let the receiver see the finished picture as soon as possible

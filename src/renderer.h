@@ -54,6 +54,7 @@ private:
 
     bool EnsureSource(UINT w, UINT h);
     bool EnsureHistory();
+    bool EnsureMotion(int mw, int mh, int lowW, int lowH);
     bool EnsureOutput(UINT eyeW, UINT eyeH);
     bool EnsureSmall(int w, int h);
     bool EnsureLow(int w, int h, int gw, int gh);
@@ -69,7 +70,7 @@ private:
     std::wstring m_adapterName;
 
     ComPtr<ID3D11VertexShader> m_vs;
-    ComPtr<ID3D11PixelShader>  m_psDown, m_psUp, m_psStereo, m_psGame, m_psCopySbs, m_psGrow;
+    ComPtr<ID3D11PixelShader>  m_psDown, m_psUp, m_psStereo, m_psGame, m_psCopySbs, m_psGrow, m_psMotion, m_psWarp;
     bool m_gameLive = false;
     float m_eyeScale = 1.0f;
     bool  m_previewShifted = false;   // both halves show the shifted eye (flat), for tuning
@@ -81,6 +82,7 @@ public:
     void SetVideoSync(bool on);
     bool VideoSyncActive() const { return m_videoSync; }
     int VideoSyncFrames() const { return m_videoSync ? m_syncShown : 0; }
+    bool MotionCompActive() const { return m_mcActive; }
 private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     bool m_havePrevGame = false;
     ComPtr<ID3D11Texture2D> m_depthPrev;
@@ -117,6 +119,14 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     float m_syncLag = 0.0f;          // how far the depth runs behind, in frames (smoothed)
     int m_syncShown = 0;             // how far behind the picture shown is
     bool m_videoSync = false;
+
+    // Motion compensation: the current picture (small), each block's motion
+    // since the depth's frame, and the depth moved to match.
+    ComPtr<ID3D11Texture2D>          m_cur, m_motion, m_depthWarp;
+    ComPtr<ID3D11RenderTargetView>   m_curRtv, m_motionRtv, m_depthWarpRtv;
+    ComPtr<ID3D11ShaderResourceView> m_curSrv, m_motionSrv, m_depthWarpSrv;
+    int m_mcW = 0, m_mcH = 0, m_mcLowW = 0, m_mcLowH = 0;
+    bool m_mcActive = false;
     LARGE_INTEGER m_lastFeed{};      // when the depth engine was last fed
 
     // the depth map as it came from the model, and the picture it was made from

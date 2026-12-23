@@ -140,6 +140,7 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"edge_grow") edgeGrow = ToFloat(val, edgeGrow);
     else if (key == L"hud_depth")    hudDepth = ToFloat(val, hudDepth);
     else if (key == L"ghost_reduction") ghostReduce = ToFloat(val, ghostReduce);
+    else if (key == L"motion_comp") motionComp = ToBool(val);
     else if (key == L"video_sync")
     {
         const std::wstring v = Lower(val);
@@ -193,6 +194,7 @@ std::wstring Config::Get(const std::wstring& key) const
     if (key == L"hud_depth")    return f(hudDepth, L"%.3f");
     if (key == L"ghost_reduction") return f(ghostReduce, L"%.2f");
     if (key == L"sbs_layout")   return sbsTab ? L"tab" : L"sbs";
+    if (key == L"motion_comp")  return motionComp ? L"true" : L"false";
     if (key == L"video_sync")   return videoSync == 1 ? L"on" : videoSync == 2 ? L"off" : L"auto";
     return {};
 }
@@ -204,7 +206,7 @@ const std::vector<std::wstring>& Config::ProfileKeys()
         L"edge_sigma", L"steps", L"depth_max_rate", L"render_scale", L"swap_eyes", L"sbs", L"game_depth",
         L"keyboard_hook", L"game_depth_scale", L"game_depth_smoothing", L"gun_pop", L"gun_range",
         L"near_range", L"flat_top", L"flat_bottom", L"flat_rects", L"dominant_eye", L"edge_fade", L"hud_depth",
-        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"video_sync" };
+        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"video_sync", L"motion_comp" };
     return keys;
 }
 
@@ -453,6 +455,9 @@ bool Config::Save(const std::wstring& path) const
         "ghost_reduction = %.2f\n"
         "# Side-by-side input layout for games and videos that are already 3D: sbs (side by side) or tab (top and bottom).\n"
         "sbs_layout = %s\n"
+        "# AI depth follows movement: each new depth map is moved to where things are in the picture now,\n"
+        "# so depth doesn't trail behind moving people and objects (no added delay; games and videos).\n"
+        "motion_comp = %s\n"
         "# Videos: the picture waits a few frames for its depth, so moving people and their depth line up.\n"
         "# auto = for browsers and video players only (never games: it adds delay), on = always, off = never.\n"
         "video_sync = %s\n"
@@ -464,7 +469,7 @@ bool Config::Save(const std::wstring& path) const
         Narrow(windowTitle).c_str(), b(autoStart), Narrow(depthModel).c_str(), v3Size, depthWidth, depthSquare, Narrow(depthNorm).c_str(), Narrow(depthOutput).c_str(),
         strength, convergence, depthCurve, temporal, edgeSigma, steps, depthMaxRate, renderScale, b(swapEyes), Narrow(output).c_str(), b(keyboardHook), b(gameDepth), Narrow(sbsGames).c_str(), gameDepthScale, gameDepthSmoothing, gunPop, gunRange,
         nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, Narrow(srPath).c_str(), b(showStats),
-        dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeGrow, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs", videoSync == 1 ? "on" : videoSync == 2 ? "off" : "auto",
+        dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeGrow, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs", b(motionComp), videoSync == 1 ? "on" : videoSync == 2 ? "off" : "auto",
         idleUnloadMinutes, gpuIndex);
 
     if (!extraLines.empty())
