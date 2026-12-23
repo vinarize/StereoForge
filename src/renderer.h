@@ -53,6 +53,7 @@ private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
 
     bool EnsureSource(UINT w, UINT h);
+    bool EnsureHistory();
     bool EnsureOutput(UINT eyeW, UINT eyeH);
     bool EnsureSmall(int w, int h);
     bool EnsureLow(int w, int h, int gw, int gh);
@@ -77,6 +78,9 @@ public:
     void SetPreviewShifted(bool on) { m_previewShifted = on; }
     bool PreviewShifted() const { return m_previewShifted; }
     void SetDominanceOverride(float d) { m_domOverride = d; }
+    void SetVideoSync(bool on);
+    bool VideoSyncActive() const { return m_videoSync; }
+    int VideoSyncFrames() const { return m_videoSync ? m_syncShown : 0; }
 private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     bool m_havePrevGame = false;
     ComPtr<ID3D11Texture2D> m_depthPrev;
@@ -99,6 +103,20 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     long long m_slotFrame[kRing] = { -1, -1, -1 };   // frame each copy holds (-1: none / used)
     long long m_frameNo = 0;
     int m_pendingSlot = -1;          // with a depth rate cap: the copy waiting to be read back
+    long long m_slotSrc[kRing] = { -1, -1, -1 };   // source frame number in each copy (the depth job's tag)
+    long long m_pendingSrc = -1;
+
+    // Video sync: the last few source frames, so the picture shown can be the
+    // one the newest depth map was made from (videos only: it adds a delay).
+    static const int kHist = 6;
+    ComPtr<ID3D11Texture2D> m_hist[kHist];
+    long long m_histId[kHist] = { -1, -1, -1, -1, -1, -1 };
+    UINT m_histW = 0, m_histH = 0;
+    long long m_srcNo = 0;           // every source frame, numbered
+    long long m_depthTag = -1;       // the frame the depth map in use was made from
+    float m_syncLag = 0.0f;          // how far the depth runs behind, in frames (smoothed)
+    int m_syncShown = 0;             // how far behind the picture shown is
+    bool m_videoSync = false;
     LARGE_INTEGER m_lastFeed{};      // when the depth engine was last fed
 
     // the depth map as it came from the model, and the picture it was made from

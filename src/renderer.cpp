@@ -8,6 +8,7 @@
 #include <dxgi1_2.h>
 #include <algorithm>
 #include <cmath>
+#include <climits>
 #include <cstring>
 #include <vector>
 
@@ -245,6 +246,38 @@ bool Renderer::EnsureSource(UINT w, UINT h)
     return true;
 }
 
+bool Renderer::EnsureHistory()
+{
+    if (m_hist[0] && m_histW == m_srcW && m_histH == m_srcH) return true;
+    for (auto& t : m_hist) t.Reset();
+    for (auto& id : m_histId) id = -1;
+    for (auto& t : m_hist)
+        if (FAILED(MakeTexture(m_dev.Get(), m_srcW, m_srcH, DXGI_FORMAT_B8G8R8A8_TYPELESS, D3D11_BIND_SHADER_RESOURCE,
+                               D3D11_USAGE_DEFAULT, 0, 0, t.GetAddressOf())))
+        {
+            Log("Renderer: not enough graphics memory for video sync; it's off");
+            for (auto& h : m_hist) h.Reset();
+            m_videoSync = false;
+            return false;
+        }
+    m_histW = m_srcW; m_histH = m_srcH;
+    return true;
+}
+
+void Renderer::SetVideoSync(bool on)
+{
+    if (on == m_videoSync) return;
+    m_videoSync = on;
+    if (!on)
+    {
+        for (auto& t : m_hist) t.Reset();   // frees the memory
+        for (auto& id : m_histId) id = -1;
+        m_histW = m_histH = 0;
+        m_syncShown = 0;
+    }
+    Log(on ? "Video sync on: the picture waits for its depth (a few frames of delay)" : "Video sync off");
+}
+
 bool Renderer::EnsureOutput(UINT eyeW, UINT eyeH)
 {
     if (m_out && eyeW == m_eyeW && eyeH == m_eyeH) return true;
@@ -450,6 +483,15 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
 
     D3D11_BOX box{ cropX, cropY, 0, cropX + cw, cropY + ch, 1 };
     m_ctx->CopySubresourceRegion(m_src.Get(), 0, 0, 0, 0, frame, 0, &box);
+    const long long cur = m_srcNo++;
+    // Video sync: keep this frame, so it can be shown once its depth is ready.
+    const bool sync = m_videoSync && !m_gameLive && !sbsInput && EnsureHistory();
+    if (sync)
+    {
+        const int hs = (int)(cur % kHist);
+        m_ctx->CopyResource(m_hist[hs].Get(), m_src.Get());
+        m_histId[hs] = cur;
+    }
 
     // On the Odyssey's lens each eye only ever sees half of the screen's
     // columns, so with the built-in weave each eye is made half as wide: the
@@ -515,7 +557,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
             const HRESULT hr = m_ctx->Map(m_staging[m_pendingSlot].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &ms);
             if (SUCCEEDED(hr))
             {
-                depth.Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh);
+                depth.Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_pendingSrc);
                 m_ctx->Unmap(m_staging[m_pendingSlot].Get(), 0);
                 m_pendingSlot = -1;
             }
@@ -529,6 +571,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
             Draw(m_smallRtv.Get(), 0, 0, (float)mw, (float)mh, m_psDown.Get(), srvs, 1);
             m_ctx->CopyResource(m_staging[0].Get(), m_small.Get());
             m_pendingSlot = 0;
+            m_pendingSrc = cur;
             m_lastFeed = now;
         }
     }
@@ -541,6 +584,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         Draw(m_smallRtv.Get(), 0, 0, (float)mw, (float)mh, m_psDown.Get(), srvs, 1);
         m_ctx->CopyResource(m_staging[slot].Get(), m_small.Get());
         m_slotFrame[slot] = m_frameNo;
+        m_slotSrc[slot] = cur;
 
         for (int age = 1; age < kRing; ++age)   // newest first
         {
@@ -552,7 +596,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
             if (hr == DXGI_ERROR_WAS_STILL_DRAWING) continue;
             if (SUCCEEDED(hr))
             {
-                depth.Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh);
+                depth.Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_slotSrc[s]);
                 m_ctx->Unmap(m_staging[s].Get(), 0);
             }
             for (int k = age; k < kRing; ++k)   // this one and anything older are done with
@@ -578,6 +622,37 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         {
             UploadDepth(r);
             m_haveDepth = true;
+            if (r.tag >= 0 && r.tag <= cur)
+            {
+                // How far behind the depth runs: follow increases quickly, decreases slowly
+                // (so the picture's delay doesn't jitter from frame to frame).
+                m_depthTag = r.tag;
+                const float lag = (float)(cur - r.tag);
+                m_syncLag += (lag - m_syncLag) * (lag > m_syncLag ? 0.5f : 0.05f);
+            }
+        }
+    }
+
+    // 2b. Video sync: show the frame the depth was made from (about), not the
+    // newest one, so moving people and their depth line up. Adds that many
+    // frames of delay, so it's only for videos.
+    m_syncShown = 0;
+    if (sync && m_haveDepth && m_depthTag >= 0)
+    {
+        const int behind = std::clamp((int)std::lround(m_syncLag), 0, kHist - 1);
+        const long long want = cur - behind;
+        int best = -1;
+        long long bestGap = LLONG_MAX;
+        for (int k = 0; k < kHist; ++k)
+        {
+            if (m_histId[k] < 0 || m_histId[k] > cur) continue;
+            const long long gap = std::llabs(m_histId[k] - want);
+            if (gap < bestGap) { bestGap = gap; best = k; }
+        }
+        if (best >= 0 && m_histId[best] != cur)
+        {
+            m_ctx->CopyResource(m_src.Get(), m_hist[best].Get());
+            m_syncShown = (int)(cur - m_histId[best]);
         }
     }
 

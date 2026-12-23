@@ -11,6 +11,7 @@
 
 struct DepthResult
 {
+    int64_t tag = -1;                 // the frame the picture came from (Submit's tag)
     int w = 0, h = 0;                 // depth map size
     std::vector<float> depth;         // 0 = far .. 1 = near, steadied over time
     int gw = 0, gh = 0;               // the picture the depth was made from (edge guide)
@@ -47,7 +48,7 @@ public:
 
     // A small RGBA8 picture to work on (rows `pitch` bytes apart). If the engine is
     // busy it is queued, replacing any queued picture that hasn't started.
-    bool Submit(const uint8_t* rgba, size_t pitch, int w, int h);
+    bool Submit(const uint8_t* rgba, size_t pitch, int w, int h, int64_t tag = -1);   // tag: the frame it came from, returned with the result
     // The newest result, once.
     bool Take(DepthResult& out);
 
@@ -76,6 +77,7 @@ private:
 
     std::vector<uint8_t> m_job;
     int m_jw = 0, m_jh = 0;
+    int64_t m_jtag = -1;
     bool m_hasJob = false;
     bool m_jobWarm = false;   // the queued picture is only a warm-up
 

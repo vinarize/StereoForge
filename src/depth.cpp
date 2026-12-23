@@ -106,7 +106,7 @@ void DepthEngine::Stop()
     m_hasResult = false;
 }
 
-bool DepthEngine::Submit(const uint8_t* rgba, size_t pitch, int w, int h)
+bool DepthEngine::Submit(const uint8_t* rgba, size_t pitch, int w, int h, int64_t tag)
 {
     if (!m_ready || w <= 0 || h <= 0) return false;
     {
@@ -116,6 +116,7 @@ bool DepthEngine::Submit(const uint8_t* rgba, size_t pitch, int w, int h)
             memcpy(&m_job[(size_t)y * w * 4], rgba + (size_t)y * pitch, (size_t)w * 4);
         m_jw = w;
         m_jh = h;
+        m_jtag = tag;
         m_hasJob = true;   // replaces a queued job that hasn't started yet
         m_jobWarm = false;
         m_busy = true;
@@ -133,6 +134,7 @@ void DepthEngine::Prewarm(int w, int h)
         m_job.assign((size_t)w * h * 4, 128);      // plain grey
         m_jw = w;
         m_jh = h;
+        m_jtag = -1;
         m_hasJob = true;
         m_jobWarm = true;
         m_busy = true;
@@ -318,6 +320,7 @@ void DepthEngine::Run()
         for (;;)
         {
             int w = 0, h = 0;
+            int64_t tag = -1;
             bool warm = false;
             {
                 std::unique_lock<std::mutex> lk(m_mu);
@@ -326,6 +329,7 @@ void DepthEngine::Run()
                 job.swap(m_job);
                 w = m_jw;
                 h = m_jh;
+                tag = m_jtag;
                 warm = m_jobWarm;
                 m_jobWarm = false;
                 m_hasJob = false;
@@ -464,6 +468,7 @@ void DepthEngine::Run()
             r.gh = h;
             r.guide = std::move(job);   // not needed again: saves copying the picture
             r.ms = ms;
+            r.tag = tag;
 
             if (firstRun)
             {

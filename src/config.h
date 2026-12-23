@@ -78,6 +78,7 @@ struct Config
     float hudDepth = 0.0f;     // flat HUD's place: 0 = at the screen, up to 0.5 in front (negative: behind)
     float ghostReduce = 0.0f;  // 0..1: softer blacks and highlights, less ghosting between the eyes
     bool  sbsTab = false;      // side-by-side pass-through input is top-and-bottom instead
+    int   videoSync = 0;       // picture waits for its depth: 0 auto (browsers and video players), 1 always, 2 never
     float dominance = 0.8f;    // with a dominant eye: the other eye's share of the 3D shift (1 = all, 0.5 = even)
     float gapFill = 1.0f;      // 0..1: gaps behind objects filled from the background instead of smeared
     float shiftSharpen = 0.4f;   // 0..1: light sharpening of the shifted eye(s)
