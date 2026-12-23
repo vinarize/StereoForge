@@ -65,7 +65,7 @@ namespace
         ID_PROF_EXP_FIRST = 1300,   // + index into g.profMenu
         ID_PROF_IMPORT = 1299,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
-        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_GAP_MEMORY, ID_REAL_DEPTH,
+        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_GAP_MEMORY, ID_REAL_DEPTH, ID_CROP_PASS,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -91,6 +91,12 @@ namespace
         Renderer renderer;
         DepthEngine depth;
         MetricCalibrator metric;        // real-world depth: the metric model's calibration
+        DepthEngine cropDepth;          // close-up depth: the same model again, on a crop
+        std::wstring cropModel;         // what cropDepth is running (empty: stopped)
+        std::wstring depthModelPath;    // the main model, for starting cropDepth the same way
+        DepthNorm depthNormUsed = DepthNorm::ImageNet;
+        DepthOutput depthOutputUsed = DepthOutput::Disparity;
+        int warmW = 0, warmH = 0;
         bool warnedNoMetric = false;
         WindowCapture capture;
         KatangaPublisher katanga;
@@ -498,6 +504,7 @@ namespace
     void SetKeyboardHook(bool on);
     bool StartDepth();
     void UpdateRealDepth(bool offerDownload);
+    void UpdateCrop();
     void StopTestPattern();
 
     void Start3D(HWND target)
@@ -919,7 +926,34 @@ namespace
             else          { ph = r14((float)g.cfg.depthWidth); pw = r14((float)g.cfg.depthWidth * sw / sh); }
         }
         g.depth.Prewarm(pw, ph);
+        g.depthModelPath = model;
+        g.depthNormUsed = norm;
+        g.depthOutputUsed = output;
+        g.warmW = pw; g.warmH = ph;
+        UpdateCrop();
         return true;
+    }
+
+    // Starts or stops the close-up depth's second engine to match the settings.
+    void UpdateCrop()
+    {
+        const bool want = g.cfg.cropPass && !g.depthUnloaded && !g.depthModelPath.empty();
+        if (!want)
+        {
+            if (!g.cropModel.empty()) { g.cropDepth.Stop(); g.cropModel.clear(); Log("Close-up depth: off"); }
+            return;
+        }
+        if (g.cropModel == g.depthModelPath && !g.cropDepth.Failed()) return;
+        g.cropDepth.Stop();
+        g.cropModel.clear();
+        if (!g.cropDepth.Start(g.depthModelPath, g.renderer.AdapterIndex(), g.depthNormUsed, g.depthOutputUsed, true))
+        {
+            Notify(L"Couldn't start the close-up depth (second depth model run).", true);
+            return;
+        }
+        g.cropDepth.Prewarm(g.warmW, g.warmH);
+        g.cropModel = g.depthModelPath;
+        Log("Close-up depth: on (crop %.0f%%, every %d depth map%s)", g.cfg.cropSize * 100.0f, g.cfg.cropEvery, g.cfg.cropEvery == 1 ? "" : "s");
     }
 
     // After settings changed as a whole (a game's own settings, a preset, the
@@ -935,6 +969,7 @@ namespace
         else if (old.depthWidth != g.cfg.depthWidth)
             g.depth.ResetHistory();
         if (old.keyboardHook != g.cfg.keyboardHook) SetKeyboardHook(g.cfg.keyboardHook);
+        if (old.cropPass != g.cfg.cropPass) UpdateCrop();
         if (old.realDepth != g.cfg.realDepth || old.realDepthModel != g.cfg.realDepthModel || old.realDepthEvery != g.cfg.realDepthEvery)
         {
             if (old.realDepthModel != g.cfg.realDepthModel) g.metric.Stop();
@@ -1457,6 +1492,8 @@ namespace
             else if (!FileExists(MetricModelPath())) label += L" (download...)";
             AppendMenuW(m, MF_STRING | (g.cfg.realDepth ? MF_CHECKED : 0), ID_REAL_DEPTH, label.c_str());
         }
+        AppendMenuW(m, MF_STRING | (g.cfg.cropPass ? MF_CHECKED : 0), ID_CROP_PASS,
+                    L"Sharper close-up depth (runs the depth model again: costs GPU time)");
         AppendMenuW(m, MF_STRING | (g.cfg.gapFill > 0.0f ? MF_CHECKED : 0), ID_GAP_FILL,
                     L"Fill gaps behind objects (instead of stretching)");
         AppendMenuW(m, MF_STRING | (g.cfg.motionComp ? MF_CHECKED : 0), ID_MOTION_COMP,
@@ -1652,6 +1689,15 @@ namespace
                 Notify(g.renderer.PreviewShifted()
                     ? L"Showing only the shifted eye, flat in both eyes: judge its quality while you move the sliders. Same item to go back to 3D."
                     : L"Back to 3D.");
+            }
+            else if (id == ID_CROP_PASS)
+            {
+                const Config old = g.cfg;
+                g.cfg.cropPass = !g.cfg.cropPass;
+                SaveSettings();
+                SettingsChanged(old);
+                Notify(g.cfg.cropPass ? L"Sharper close-up depth on: the depth model also runs on a crop around the subject (more GPU time)."
+                                      : L"Sharper close-up depth off.");
             }
             else if (id == ID_REAL_DEPTH)
             {
@@ -1991,6 +2037,8 @@ namespace
             return;
         }
         g.renderer.SetMetric(&g.metric);
+        g.renderer.SetCropEngine(&g.cropDepth);
+        g.cropDepth.Stop(); g.cropModel.clear();
         StartDepth();   // the AI model's GPU session went with it
         g.metric.Stop();
         UpdateRealDepth(false);
@@ -2263,6 +2311,14 @@ namespace
                                g.cfg.dominantEye == 1 ? L"left" : L"right", dom * 100.0f,
                                g.cfg.dominantEye == 1 ? L"right" : L"left", g.abEven ? L" (A/B: 50/50)" : L"");
                 }
+                wchar_t cropLine[160];
+                if (!g.cfg.cropPass) wcscpy_s(cropLine, L"off");
+                else if (g.gameDepth.Live()) wcscpy_s(cropLine, L"not needed (exact game depth)");
+                else if (g.cropDepth.Failed()) wcscpy_s(cropLine, L"the second run failed (see the log)");
+                else if (g.renderer.CropActive())
+                    swprintf_s(cropLine, L"on, crop %.0f%%, every %d, agreement %.2f, %.1f ms", g.cfg.cropSize * 100.0f,
+                               g.cfg.cropEvery, g.renderer.CropAgreement(), g.cropDepth.AverageMs());
+                else swprintf_s(cropLine, L"waiting (%u didn't fit)", g.renderer.CropRejected());
                 wchar_t realLine[200];
                 if (!g.cfg.realDepth) wcscpy_s(realLine, L"off");
                 else if (g.gameDepth.Live()) wcscpy_s(realLine, L"not needed (exact game depth)");
@@ -2287,7 +2343,8 @@ namespace
                     L"Eyes:    %ls\n"
                     L"Depth follows movement: %ls\n"
                     L"Background memory: %ls\n"
-                    L"Real-world depth: %ls",
+                    L"Real-world depth: %ls\n"
+                    L"Close-up depth: %ls",
                     WindowTitle(g.target).substr(0, 44).c_str(),
                     exe.c_str(), g.profile.empty() ? L" (main settings)" : L" (its own settings)",
                     g.fps, depthLine.c_str(), perRender,
@@ -2296,7 +2353,7 @@ namespace
                     eyesLine,
                     g.renderer.MotionCompActive() ? L"on" : !g.cfg.motionComp ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth",
                     g.renderer.MemoryActive() ? L"on" : !g.cfg.gapMemory ? L"off" : g.gameDepth.Live() ? L"off (game depth)" : L"waiting for depth",
-                    realLine);
+                    realLine, cropLine);
                 g.stats.SetText(t);
             }
             UpdateTooltip();
@@ -2462,7 +2519,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v50 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v51 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
@@ -2514,6 +2571,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (!DepthEngine::LoadOrt(err)) Log("Depth: %s", err.c_str());
     }
     g.renderer.SetMetric(&g.metric);
+    g.renderer.SetCropEngine(&g.cropDepth);
     if (StartDepth())
         Notify(L"Running on " + g.renderer.AdapterName() + L" with " + g.modelLabel +
                L".\nStart the game; 3D starts by itself, or press Ctrl+Alt+3 on the game.");
@@ -2559,6 +2617,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             {
                 g.depth.Stop();
                 g.metric.Stop();
+                g.cropDepth.Stop(); g.cropModel.clear();
                 g.depthUnloaded = true;
                 Log("Depth: model unloaded after %d minutes with 3D off (it loads again for the next game)", g.cfg.idleUnloadMinutes);
             }
@@ -2599,6 +2658,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.sr.Shutdown();
     if (g_kbHook) UnhookWindowsHookEx(g_kbHook);
     g.metric.Stop();
+    g.cropDepth.Stop();
     g.depth.Stop();
     if (g.trayAdded) Shell_NotifyIconW(NIM_DELETE, &g.nid);
     if (g.anchor) DestroyWindow(g.anchor);

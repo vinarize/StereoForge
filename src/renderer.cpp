@@ -48,9 +48,10 @@ namespace
         float edgeGrow;
         float edgeSmooth;
         float memOn;
-        float pad[1];
+        float cropOn;          // close-up depth: weight (0..1), plus 2 with motion compensation
+        float cropRect[4];     // close-up depth: x, y, width, height
     };
-    static_assert(sizeof(Params) == 256, "Params must match the shader's cbuffer");
+    static_assert(sizeof(Params) == 272, "Params must match the shader's cbuffer");
 
     int Round14(float v) { return std::max(14, (int)std::lround(v / 14.0f) * 14); }
 
@@ -235,6 +236,11 @@ void Renderer::ReleaseFrameResources()
     m_testScene = false;
     m_small.Reset(); m_smallRtv.Reset(); m_smallW = m_smallH = 0; m_pendingSlot = -1;
     for (int i = 0; i < kRing; ++i) { m_staging[i].Reset(); m_slotFrame[i] = -1; }
+    m_cropSmall.Reset(); m_cropSmallRtv.Reset();
+    for (int i = 0; i < kRing; ++i) { m_cropStaging[i].Reset(); m_cropSlotFrame[i] = -1; }
+    m_cropDepth.Reset(); m_cropDepthSrv.Reset(); m_cropGuide.Reset(); m_cropGuideSrv.Reset();
+    m_cropDW = m_cropDH = m_cropGW = m_cropGH = 0;
+    m_cropWeight = 0.0f; m_cropShowTag = -100; m_cropResWaiting = false; m_lastFullTag = -100;
     m_depthLow.Reset(); m_guide.Reset(); m_depthLowSrv.Reset(); m_guideSrv.Reset();
     m_lowW = m_lowH = m_guideW = m_guideH = 0; m_haveDepth = false;
     m_depthFull.Reset(); m_out.Reset(); m_outSrv.Reset(); m_depthFullRtv.Reset(); m_outRtv.Reset(); m_depthFullSrv.Reset();
@@ -425,6 +431,124 @@ bool Renderer::EnsureSmall(int w, int h)
     return true;
 }
 
+bool Renderer::EnsureCropSmall(int w, int h)
+{
+    D3D11_TEXTURE2D_DESC d{};
+    if (m_cropSmall) m_cropSmall->GetDesc(&d);
+    if (m_cropSmall && (int)d.Width == w && (int)d.Height == h) return true;
+    m_cropSmall.Reset(); m_cropSmallRtv.Reset();
+    for (int i = 0; i < kRing; ++i) { m_cropStaging[i].Reset(); m_cropSlotFrame[i] = -1; }
+    if (FAILED(MakeTexture(m_dev.Get(), w, h, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET,
+                           D3D11_USAGE_DEFAULT, 0, 0, m_cropSmall.GetAddressOf())) ||
+        FAILED(m_dev->CreateRenderTargetView(m_cropSmall.Get(), nullptr, m_cropSmallRtv.GetAddressOf())))
+    {
+        m_cropSmall.Reset();
+        return false;
+    }
+    for (int i = 0; i < kRing; ++i)
+        if (FAILED(MakeTexture(m_dev.Get(), w, h, DXGI_FORMAT_R8G8B8A8_UNORM, 0, D3D11_USAGE_STAGING,
+                               D3D11_CPU_ACCESS_READ, 0, m_cropStaging[i].GetAddressOf())))
+        {
+            m_cropSmall.Reset();
+            return false;
+        }
+    return true;
+}
+
+// The crop of this frame, at the depth model's size, into a staging copy.
+// The viewport is made larger than the target and moved so that just the
+// crop lands on it; the downscale filter is told the larger size.
+void Renderer::StageCrop(int slot, int mw, int mh, const Config& cfg)
+{
+    if (!m_cropTargetSet) { m_cropTarget = ChooseCrop(nullptr, 0, 0, cfg.cropSize); }
+    const CropRect r = m_cropTarget;
+    const float vw = (float)mw / r.w, vh = (float)mh / r.h;
+    SetParams(0, 0, 1.0f / vw, 1.0f / vh, 0, cfg, false);
+    ID3D11ShaderResourceView* srvs[1] = { m_srcUnorm.Get() };
+    Draw(m_cropSmallRtv.Get(), -r.x * vw, -r.y * vh, vw, vh, m_psDown.Get(), srvs, 1);
+    m_ctx->CopyResource(m_cropStaging[slot].Get(), m_cropSmall.Get());
+    m_cropSlotRect[slot] = r;
+}
+
+void Renderer::SubmitCrop(int slot, int mw, int mh, long long tag, const Config& cfg)
+{
+    const unsigned every = (unsigned)std::max(1, cfg.cropEvery);
+    if (m_cropCounter++ % every != 0) return;
+    D3D11_MAPPED_SUBRESOURCE ms{};
+    if (FAILED(m_ctx->Map(m_cropStaging[slot].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &ms))) return;
+    if (m_cropEng->Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, tag))
+    {
+        m_cropJobs[m_cropJobNext] = { tag, m_cropSlotRect[slot] };
+        m_cropJobNext = (m_cropJobNext + 1) % 8;
+    }
+    m_ctx->Unmap(m_cropStaging[slot].Get(), 0);
+}
+
+// A crop result and the main depth map it belongs with (the same frame, or
+// one apart with the crop every second map): fit the crop's depth to the
+// main map's scale and upload it.
+void Renderer::ComposeCrop()
+{
+    if (!m_cropResWaiting || m_lastFullTag < 0 || m_lastFull.empty()) return;
+    const long long diff = m_lastFullTag - m_cropResTag;
+    if (diff < 0 && diff > -6) return;           // its main map hasn't arrived yet
+    m_cropResWaiting = false;
+    if (diff > 1 || diff < 0) return;            // too old (or lost track): wait for the next one
+    const CropJob* job = nullptr;
+    for (const CropJob& j : m_cropJobs) if (j.tag == m_cropResTag) job = &j;
+    if (!job) return;
+    float corr = 0.0f;
+    if (!FitCropDepth(m_cropResDepth.data(), m_cropResW, m_cropResH, m_lastFull.data(), m_lastFullW, m_lastFullH,
+                      job->rect, m_cropOut, corr))
+    {
+        ++m_cropRejected;
+        return;
+    }
+    if (m_lutOn)   // real-world depth's curve, the same as the main map's
+        for (float& v : m_cropOut)
+        {
+            const float x = std::clamp(v, 0.0f, 1.0f) * 1024.0f;
+            const int k = std::min(1023, (int)x);
+            v = m_lut[k] + (m_lut[k + 1] - m_lut[k]) * (x - (float)k);
+        }
+    // Textures at the crop result's sizes.
+    if (m_cropDW != m_cropResW || m_cropDH != m_cropResH || !m_cropDepth)
+    {
+        m_cropDepth.Reset(); m_cropDepthSrv.Reset();
+        if (FAILED(MakeTexture(m_dev.Get(), m_cropResW, m_cropResH, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE,
+                               D3D11_USAGE_DYNAMIC, D3D11_CPU_ACCESS_WRITE, 0, m_cropDepth.GetAddressOf())) ||
+            FAILED(m_dev->CreateShaderResourceView(m_cropDepth.Get(), nullptr, m_cropDepthSrv.GetAddressOf())))
+        { m_cropDepth.Reset(); m_cropDepthSrv.Reset(); return; }
+        m_cropDW = m_cropResW; m_cropDH = m_cropResH;
+    }
+    if (m_cropGW != m_cropResGW || m_cropGH != m_cropResGH || !m_cropGuide)
+    {
+        m_cropGuide.Reset(); m_cropGuideSrv.Reset();
+        if (FAILED(MakeTexture(m_dev.Get(), m_cropResGW, m_cropResGH, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE,
+                               D3D11_USAGE_DYNAMIC, D3D11_CPU_ACCESS_WRITE, 0, m_cropGuide.GetAddressOf())) ||
+            FAILED(m_dev->CreateShaderResourceView(m_cropGuide.Get(), nullptr, m_cropGuideSrv.GetAddressOf())))
+        { m_cropGuide.Reset(); m_cropGuideSrv.Reset(); return; }
+        m_cropGW = m_cropResGW; m_cropGH = m_cropResGH;
+    }
+    D3D11_MAPPED_SUBRESOURCE ms{};
+    if (SUCCEEDED(m_ctx->Map(m_cropDepth.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)))
+    {
+        for (int y = 0; y < m_cropResH; ++y)
+            memcpy((uint8_t*)ms.pData + (size_t)y * ms.RowPitch, &m_cropOut[(size_t)y * m_cropResW], (size_t)m_cropResW * sizeof(float));
+        m_ctx->Unmap(m_cropDepth.Get(), 0);
+    }
+    if (m_cropResGuide.size() >= (size_t)m_cropResGW * m_cropResGH * 4 &&
+        SUCCEEDED(m_ctx->Map(m_cropGuide.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)))
+    {
+        for (int y = 0; y < m_cropResGH; ++y)
+            memcpy((uint8_t*)ms.pData + (size_t)y * ms.RowPitch, &m_cropResGuide[(size_t)y * m_cropResGW * 4], (size_t)m_cropResGW * 4);
+        m_ctx->Unmap(m_cropGuide.Get(), 0);
+    }
+    m_cropShow = job->rect;
+    m_cropShowTag = m_cropResTag;
+    m_cropCorr = corr;
+}
+
 bool Renderer::EnsureLow(int w, int h, int gw, int gh)
 {
     if (m_depthLow && w == m_lowW && h == m_lowH && gw == m_guideW && gh == m_guideH) return true;
@@ -450,6 +574,10 @@ void Renderer::UploadDepth(const DepthResult& r, const Config& cfg)
     // range. The shader then works as always.
     const float* src = r.depth.data();
     m_realGain = 0.0f;
+    m_lastFull = r.depth;   // before real-world depth: what the crop pass fits to
+    m_lastFullW = r.w; m_lastFullH = r.h;
+    m_lastFullTag = r.tag;
+    m_lutOn = false;
     if (cfg.realDepth && m_metric && m_metric->Have() && cfg.strength > 0.0f && cfg.outputWidthMm > 0.0f)
     {
         const float conv = std::clamp(cfg.convergence, 0.02f, 0.98f);
@@ -461,7 +589,8 @@ void Renderer::UploadDepth(const DepthResult& r, const Config& cfg)
         const float gain = std::min(1.0f, cfg.roundness * cfg.ipdMm / (rangeMm * (conv + m_metric->R())));
         m_realGain = gain;
         // A table (the depth is 0..1): fast, and the same curve for every pixel.
-        float lut[1025];
+        float* lut = m_lut;
+        m_lutOn = true;
         const float invCurve = cfg.depthCurve != 1.0f ? 1.0f / cfg.depthCurve : 1.0f;
         for (int i = 0; i <= 1024; ++i)
         {
@@ -535,6 +664,8 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     // growth (in output pixels) of a 1024-wide one, its edges being that much coarser.
     p.edgeGrow = m_guideW > 0 ? std::min(8.0f, std::round(cfg.edgeGrow * (float)m_fullW / (float)m_guideW)) : 0.0f;
     p.memOn = m_memActive ? 1.0f : 0.0f;
+    p.cropOn = m_paramCropOn;
+    p.cropRect[0] = m_cropShow.x; p.cropRect[1] = m_cropShow.y; p.cropRect[2] = m_cropShow.w; p.cropRect[3] = m_cropShow.h;
     p.edgeSmooth = m_guideH > 0 ? std::min(8.0f, cfg.edgeSmooth * (float)m_fullH / (float)m_guideH) : 0.0f;
     {
         const auto rects = cfg.FlatRectList();
@@ -552,8 +683,8 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
 void Renderer::Draw(ID3D11RenderTargetView* rtv, float x, float y, float w, float h,
                     ID3D11PixelShader* ps, ID3D11ShaderResourceView* const* srvs, UINT count)
 {
-    ID3D11ShaderResourceView* none[8] = {};
-    m_ctx->PSSetShaderResources(0, 8, none);   // nothing bound for reading may be drawn into
+    ID3D11ShaderResourceView* none[11] = {};
+    m_ctx->PSSetShaderResources(0, 11, none);   // nothing bound for reading may be drawn into
     ID3D11RenderTargetView* rtvs[2] = { rtv, m_secondRtv };
     m_ctx->OMSetRenderTargets(m_secondRtv ? 2 : 1, rtvs, nullptr);
     D3D11_VIEWPORT vp{ x, y, w, h, 0.0f, 1.0f };
@@ -616,6 +747,9 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         else ModelSize(cw, ch, cfg.depthWidth, mw, mh);
     }
     if (!m_gameLive && !EnsureSmall(mw, mh)) return false;
+    // Close-up depth: a second run of the depth model on a crop around the subject.
+    const bool cropWanted = cfg.cropPass && m_cropEng && m_cropEng->Ready() && !m_gameLive && !m_testScene && EnsureCropSmall(mw, mh);
+    if (!cropWanted) { m_cropWeight = 0.0f; m_cropResWaiting = false; }
 
     // 1. Feed the depth model every frame: shrink this frame into the ring, then
     //    hand over the newest earlier copy the GPU has finished. The engine
@@ -648,6 +782,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
                 depth.Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_pendingSrc, cal);
                 if (cal) m_metric->Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_pendingSrc);
                 m_ctx->Unmap(m_staging[m_pendingSlot].Get(), 0);
+                if (cropWanted && m_cropSlotFrame[0] == m_pendingSrc) SubmitCrop(0, mw, mh, m_pendingSrc, cfg);
                 m_pendingSlot = -1;
             }
             else if (hr != DXGI_ERROR_WAS_STILL_DRAWING)
@@ -661,6 +796,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
             m_ctx->CopyResource(m_staging[0].Get(), m_small.Get());
             m_pendingSlot = 0;
             m_pendingSrc = cur;
+            if (cropWanted) { StageCrop(0, mw, mh, cfg); m_cropSlotFrame[0] = cur; }
             m_lastFeed = now;
         }
     }
@@ -674,6 +810,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         m_ctx->CopyResource(m_staging[slot].Get(), m_small.Get());
         m_slotFrame[slot] = m_frameNo;
         m_slotSrc[slot] = cur;
+        if (cropWanted) { StageCrop(slot, mw, mh, cfg); m_cropSlotFrame[slot] = m_frameNo; }
 
         for (int age = 1; age < kRing; ++age)   // newest first
         {
@@ -689,6 +826,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
                 depth.Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_slotSrc[s], cal);
                 if (cal) m_metric->Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_slotSrc[s]);
                 m_ctx->Unmap(m_staging[s].Get(), 0);
+                if (cropWanted && m_cropSlotFrame[s] == m_slotFrame[s]) SubmitCrop(s, mw, mh, m_slotSrc[s], cfg);
             }
             for (int k = age; k < kRing; ++k)   // this one and anything older are done with
             {
@@ -714,8 +852,35 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         {
             UploadDepth(r, cfg);
             m_haveDepth = true;
+            if (cropWanted)
+            {
+                // Where the crop goes next: glides after the subject, jumps at a scene cut.
+                const CropRect t = ChooseCrop(m_lastFull.data(), m_lastFullW, m_lastFullH, cfg.cropSize);
+                m_cropTarget = (!m_cropTargetSet || r.cut) ? t : GlideCrop(m_cropTarget, t, 0.08f);
+                m_cropTargetSet = true;
+                ComposeCrop();
+            }
 
         }
+    }
+
+    // 2b. Close-up depth: a finished crop?
+    if (cropWanted)
+    {
+        DepthResult cr;
+        if (m_cropEng->Take(cr) && cr.w > 0 && cr.h > 0)
+        {
+            m_cropResDepth.swap(cr.depth);
+            m_cropResGuide.swap(cr.guide);
+            m_cropResW = cr.w; m_cropResH = cr.h; m_cropResGW = cr.gw; m_cropResGH = cr.gh;
+            m_cropResTag = cr.tag;
+            m_cropResWaiting = true;
+            ComposeCrop();
+        }
+        // In use while the crop on screen is from (nearly) the main map's frame;
+        // faded in and out over a few frames.
+        const float target = (m_cropDepthSrv && m_cropGuideSrv && m_cropShowTag >= m_lastFullTag - 2 && m_cropShowTag <= m_lastFullTag) ? 1.0f : 0.0f;
+        m_cropWeight += std::clamp(target - m_cropWeight, -0.15f, 0.15f);
     }
 
     // 2c. Motion compensation: move the depth (made from an earlier frame) to
@@ -752,9 +917,15 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     // 3. Refine the depth to the picture's edges (half the eye's resolution).
     if (m_haveDepth && !m_gameLive)
     {
+        const bool useCrop = m_cropWeight > 0.01f && m_cropDepthSrv && m_cropGuideSrv;
+        m_paramCropOn = useCrop ? m_cropWeight + (m_mcActive ? 2.0f : 0.0f) : 0.0f;
         SetParams(1.0f / m_lowW, 1.0f / m_lowH, 1.0f / m_guideW, 1.0f / m_guideH, 0, cfg, showDepth);
-        ID3D11ShaderResourceView* srvs[3] = { m_srcUnorm.Get(), upDepth, upGuide };
-        Draw(m_depthFullRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psUp.Get(), srvs, 3);
+        m_paramCropOn = 0.0f;
+        ID3D11ShaderResourceView* srvs[11] = { m_srcUnorm.Get(), upDepth, upGuide,
+                                               m_mcActive ? m_curSrv.Get() : nullptr, m_mcActive ? m_motionSrv.Get() : nullptr,
+                                               nullptr, nullptr, nullptr,
+                                               m_cropDepthSrv.Get(), m_cropGuideSrv.Get(), m_mcActive ? m_guideSrv.Get() : nullptr };
+        Draw(m_depthFullRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psUp.Get(), srvs, useCrop ? 11 : 3);
     }
 
     // 3b. AI depth: grow near edges a couple of pixels sideways. The model's

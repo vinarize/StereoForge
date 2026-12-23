@@ -4,6 +4,8 @@
 #pragma once
 class MetricCalibrator;
 #include <vector>
+#include <cstdint>
+#include "crop.h"
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -85,6 +87,12 @@ public:
     void SetPreviewShifted(bool on) { m_previewShifted = on; }
     // Real-world depth: the metric calibration (null: none).
     void SetMetric(class MetricCalibrator* m) { m_metric = m; }
+    // Close-up depth: the second depth engine (same model) for the crop pass (null: none).
+    void SetCropEngine(DepthEngine* e) { m_cropEng = e; }
+    // For the stats: is the close-up depth in use, its fit, the crop.
+    bool CropActive() const { return m_cropWeight > 0.5f; }
+    float CropAgreement() const { return m_cropCorr; }
+    unsigned CropRejected() const { return m_cropRejected; }
     float RealDepthGain() const { return m_realGain; }   // last gain used (0: not in use)
     bool PreviewShifted() const { return m_previewShifted; }
     void SetDominanceOverride(float d) { m_domOverride = d; }
@@ -106,6 +114,41 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     // the model's input, and a ring of copies the processor reads back a frame
     // or two later (so neither side ever waits for the other)
     static const int kRing = 3;
+    // Close-up depth (crop pass)
+    DepthEngine* m_cropEng = nullptr;
+    ComPtr<ID3D11Texture2D> m_cropSmall, m_cropStaging[kRing];
+    ComPtr<ID3D11RenderTargetView> m_cropSmallRtv;
+    long long m_cropSlotFrame[kRing] = { -1, -1, -1 };
+    CropRect m_cropSlotRect[kRing];
+    ComPtr<ID3D11Texture2D> m_cropDepth, m_cropGuide;
+    ComPtr<ID3D11ShaderResourceView> m_cropDepthSrv, m_cropGuideSrv;
+    int m_cropDW = 0, m_cropDH = 0, m_cropGW = 0, m_cropGH = 0;
+    CropRect m_cropTarget, m_cropShow;
+    bool m_cropTargetSet = false;
+    struct CropJob { long long tag = -1; CropRect rect; };
+    CropJob m_cropJobs[8];
+    int m_cropJobNext = 0;
+    unsigned m_cropCounter = 0;
+    // a crop result waiting for its main depth map
+    std::vector<float> m_cropResDepth;
+    std::vector<uint8_t> m_cropResGuide;
+    int m_cropResW = 0, m_cropResH = 0, m_cropResGW = 0, m_cropResGH = 0;
+    long long m_cropResTag = -1;
+    bool m_cropResWaiting = false;
+    long long m_cropShowTag = -100;    // the frame the crop on screen came from
+    float m_cropWeight = 0.0f, m_cropCorr = 0.0f;
+    unsigned m_cropRejected = 0;
+    float m_paramCropOn = 0.0f;        // what SetParams puts in the constant buffer
+    std::vector<float> m_lastFull;     // the newest main depth map (before real-world depth), for fitting
+    int m_lastFullW = 0, m_lastFullH = 0;
+    long long m_lastFullTag = -100;
+    float m_lut[1025];                 // real-world depth's curve for the newest map
+    bool m_lutOn = false;
+    std::vector<float> m_cropOut;
+    bool EnsureCropSmall(int w, int h);
+    void StageCrop(int slot, int mw, int mh, const Config& cfg);
+    void SubmitCrop(int slot, int mw, int mh, long long tag, const Config& cfg);
+    void ComposeCrop();
     ComPtr<ID3D11Texture2D>        m_small, m_staging[kRing];
     ComPtr<ID3D11RenderTargetView> m_smallRtv;
     int m_smallW = 0, m_smallH = 0;

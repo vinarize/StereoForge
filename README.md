@@ -196,6 +196,15 @@ It won't for games with anti-cheat.
   no head tracking is needed. Each calibration costs the graphics card about 50 milliseconds; the stats
   window shows when it last fitted, how well, and how much of the slider's depth the scene gets. The
   screen's width comes from Windows (`screen_width_mm` to set it yourself).
+- **Sharper close-up depth** (tray menu, `crop_pass`, off by default; AI depth only): the depth model
+  runs a second time on a crop around the nearest subject (`crop_size`, default half the picture's width
+  and height), so ears, fingers and hair get about twice the depth detail. The crop follows what stands
+  out from the background (with room above it for the head), glides instead of jumping, and is fitted to
+  the main depth map and blended in with a soft border; with motion compensation it moves with the
+  picture the same way. A crop that doesn't agree with the main depth is skipped. It costs a second run
+  of the depth model: `crop_every = 2` (default) runs it on every second depth map, half again the depth
+  model's graphics time; 1 runs it on every one, double. With ZipDepth HD that's about 2.5 or 5 ms of GPU
+  time per depth map; with the big Depth Anything 3 models it's best left off for games.
 - **Gap filling** (tray menu > Fill gaps behind objects, `gap_fill`, off by default): the gaps that open up
   behind objects are filled from the background's own texture instead of stretching the object's edge
   across them. It can help on big gaps over plain, even backgrounds, but where the depth model's edges are

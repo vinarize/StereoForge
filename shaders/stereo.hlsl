@@ -33,6 +33,8 @@ cbuffer Params : register(b0)
     float  edgeGrow;     // AI depth: pixels to grow near edges by, sideways (0..8)
     float  edgeSmooth;   // AI depth: up-and-down smoothing (Gaussian sigma, pixels)
     float  memOn;        // background memory: 1 = gaps take what was seen there before
+    float  cropOn;       // close-up depth: how much of the sharper crop depth to use (0..1)
+    float4 cropRect;     // close-up depth: the crop, x, y, width, height (fractions of the picture)
 };
 
 // Fades the outer edge of each eye's view (the left edge of the left eye's,
@@ -80,6 +82,9 @@ Texture2D<float2> motionTex : register(t4); // motion compensation: where each b
 Texture2D        memTex   : register(t5);   // background memory: colour (linear) and depth (a) of what was last seen at each spot
 Texture2D<float> memConf  : register(t6);   // background memory: how much to trust it (1 = seen this frame, fades while covered)
 Texture2D        globalTex : register(t7);  // background memory: the camera's motion since the last frame (xy), a cut (z)
+Texture2D<float> cropDepthTex : register(t8); // close-up depth: the depth model's second run, on a crop around the subject
+Texture2D        cropGuideTex : register(t9); // close-up depth: the picture of that crop
+Texture2D        depthPicTex  : register(t10); // close-up depth with motion compensation: the main depth's own picture
 
 struct VSOut
 {
@@ -118,13 +123,41 @@ float4 PSDownscale(VSOut i) : SV_Target
 // nearby depth-map samples whose colour matches its own, so depth edges land on
 // the picture's real edges instead of bleeding into the background (the cause
 // of most halos in 2D-to-3D conversion).
-float PSUpsample(VSOut i) : SV_Target
+float Luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+
+// Motion compensation: where the depth's picture had what's at uv now (UV offset).
+// g: the depth's own picture (guideTex in the warp pass).
+float2 BestMotion(float2 uv, Texture2D g)
 {
-    float3 c0   = srcColor.SampleLevel(linClamp, i.uv, 0).rgb;
-    float2 pos  = i.uv / lowTexel - 0.5;
+    float2 px = guideTexel;
+    float bw, bh;
+    motionTex.GetDimensions(bw, bh);
+    int2 b0 = int2(floor(uv * float2(bw, bh)));
+    float2 best = 0.0;
+    float bestCost = 1e9;
+    [unroll] for (int by = -1; by <= 1; by++)
+        [unroll] for (int bx = -1; bx <= 1; bx++)
+        {
+            int2 b = clamp(b0 + int2(bx, by), int2(0, 0), int2((int)bw - 1, (int)bh - 1));
+            float2 o = motionTex.Load(int3(b, 0));
+            float cost = abs(Luma(curTex.SampleLevel(linClamp, uv, 0).rgb) - Luma(g.SampleLevel(linClamp, uv + o, 0).rgb));
+            cost += abs(Luma(curTex.SampleLevel(linClamp, uv + float2(px.x, 0), 0).rgb) - Luma(g.SampleLevel(linClamp, uv + o + float2(px.x, 0), 0).rgb));
+            cost += abs(Luma(curTex.SampleLevel(linClamp, uv - float2(px.x, 0), 0).rgb) - Luma(g.SampleLevel(linClamp, uv + o - float2(px.x, 0), 0).rgb));
+            cost += abs(Luma(curTex.SampleLevel(linClamp, uv + float2(0, px.y), 0).rgb) - Luma(g.SampleLevel(linClamp, uv + o + float2(0, px.y), 0).rgb));
+            cost += abs(Luma(curTex.SampleLevel(linClamp, uv - float2(0, px.y), 0).rgb) - Luma(g.SampleLevel(linClamp, uv + o - float2(0, px.y), 0).rgb));
+            if (bx != 0 || by != 0) cost += 0.01;   // own block first, unless another clearly fits
+            if (cost < bestCost) { bestCost = cost; best = o; }
+        }
+    return best;
+}
+
+// Joint bilateral: depth from the cells of a low-res map (texel size lt)
+// whose guide colour matches c0, around uv.
+float Bilateral(Texture2D<float> dTex, Texture2D gTex, float2 uv, float2 lt, float3 c0)
+{
+    float2 pos  = uv / lt - 0.5;
     float2 base = floor(pos);
     float  inv2s2 = 1.0 / (2.0 * edgeSigma * edgeSigma);
-
     float wsum = 0.0;
     float dsum = 0.0;
     [unroll] for (int y = -1; y <= 2; y++)
@@ -132,9 +165,9 @@ float PSUpsample(VSOut i) : SV_Target
         [unroll] for (int x = -1; x <= 2; x++)
         {
             float2 cell = base + float2(x, y);
-            float2 cuv  = (cell + 0.5) * lowTexel;
-            float  d    = depthTex.SampleLevel(pointClamp, cuv, 0);
-            float3 g    = guideTex.SampleLevel(linClamp, cuv, 0).rgb;
+            float2 cuv  = (cell + 0.5) * lt;
+            float  d    = dTex.SampleLevel(pointClamp, cuv, 0);
+            float3 g    = gTex.SampleLevel(linClamp, cuv, 0).rgb;
             float2 dp   = cell - pos;
             float  ws   = exp(-0.5 * dot(dp, dp));          // nearness (1 depth texel)
             float3 dc   = g - c0;
@@ -144,7 +177,33 @@ float PSUpsample(VSOut i) : SV_Target
             dsum += w * d;
         }
     }
-    float n = dsum / max(wsum, 1e-6);
+    return dsum / max(wsum, 1e-6);
+}
+
+float PSUpsample(VSOut i) : SV_Target
+{
+    float3 c0 = srcColor.SampleLevel(linClamp, i.uv, 0).rgb;
+    float  n  = Bilateral(depthTex, guideTex, i.uv, lowTexel, c0);
+    // Close-up depth: inside the crop, the depth model's second, zoomed-in
+    // run has about twice the detail (ears, fingers, hair). Faded in over the
+    // crop's border so there's no seam. It was made from the same frame as
+    // the main depth; with motion compensation it moves the same way
+    // (motionTex is bound then).
+    if (cropOn > 0.0)
+    {
+        float2 suv = i.uv;
+        if (cropOn > 1.5) suv += BestMotion(i.uv, depthPicTex);   // 2 + weight: motion-compensated
+        float2 cuv = (suv - cropRect.xy) / cropRect.zw;
+        float  e   = min(min(cuv.x, 1.0 - cuv.x), min(cuv.y, 1.0 - cuv.y));
+        if (e > 0.0)
+        {
+            float cw, ch;
+            cropDepthTex.GetDimensions(cw, ch);
+            float nc = Bilateral(cropDepthTex, cropGuideTex, cuv, 1.0 / float2(cw, ch), c0);
+            float w = cropOn > 1.5 ? cropOn - 2.0 : cropOn;
+            n = lerp(n, nc, saturate(w) * smoothstep(0.0, 0.12, e));
+        }
+    }
     // Close-up pop-out: the nearest things (a gun, a hand, a car's bonnet)
     // come further out than the rest.
     n += nearPop * smoothstep(1.0 - nearRange, 1.0, n);
@@ -159,7 +218,6 @@ float PSUpsample(VSOut i) : SV_Target
 // the picture moved since then, and move the depth with it, so depth stays on
 // moving people instead of trailing a frame or two behind.
 
-float Luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
 
 // Mean difference between a block of the current picture at c and the guide
 // at c + o (16 samples spread over 16 x 16 guide pixels).
@@ -212,27 +270,7 @@ float2 PSMotion(VSOut i) : SV_Target
 // best right here (so an object's edge follows the object, not the background).
 float PSWarpDepth(VSOut i) : SV_Target
 {
-    float2 uv = i.uv;
-    float2 px = guideTexel;
-    float bw, bh;
-    motionTex.GetDimensions(bw, bh);
-    int2 b0 = int2(floor(uv * float2(bw, bh)));
-    float2 best = 0.0;
-    float bestCost = 1e9;
-    [unroll] for (int by = -1; by <= 1; by++)
-        [unroll] for (int bx = -1; bx <= 1; bx++)
-        {
-            int2 b = clamp(b0 + int2(bx, by), int2(0, 0), int2((int)bw - 1, (int)bh - 1));
-            float2 o = motionTex.Load(int3(b, 0));
-            float cost = abs(Luma(curTex.SampleLevel(linClamp, uv, 0).rgb) - Luma(guideTex.SampleLevel(linClamp, uv + o, 0).rgb));
-            cost += abs(Luma(curTex.SampleLevel(linClamp, uv + float2(px.x, 0), 0).rgb) - Luma(guideTex.SampleLevel(linClamp, uv + o + float2(px.x, 0), 0).rgb));
-            cost += abs(Luma(curTex.SampleLevel(linClamp, uv - float2(px.x, 0), 0).rgb) - Luma(guideTex.SampleLevel(linClamp, uv + o - float2(px.x, 0), 0).rgb));
-            cost += abs(Luma(curTex.SampleLevel(linClamp, uv + float2(0, px.y), 0).rgb) - Luma(guideTex.SampleLevel(linClamp, uv + o + float2(0, px.y), 0).rgb));
-            cost += abs(Luma(curTex.SampleLevel(linClamp, uv - float2(0, px.y), 0).rgb) - Luma(guideTex.SampleLevel(linClamp, uv + o - float2(0, px.y), 0).rgb));
-            if (bx != 0 || by != 0) cost += 0.01;   // own block first, unless another clearly fits
-            if (cost < bestCost) { bestCost = cost; best = o; }
-        }
-    return depthTex.SampleLevel(linClamp, uv + best, 0);
+    return depthTex.SampleLevel(linClamp, i.uv + BestMotion(i.uv, guideTex), 0);
 }
 
 // ---------------------------------------------------------------------------
