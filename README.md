@@ -30,7 +30,13 @@ game window --> StereoForge (AI depth + 3D views + eye-tracked weave, all on the
    https://github.com/Stereopticon-Org/StereoLoom/releases/latest
 2. Unzip this folder somewhere simple, for example `C:\StereoForge`.
 3. Double-click **`get_files.bat`**. It downloads ONNX Runtime 1.22 with DirectML and the
-   depth model (about 150 MB) into the folder. You only need to do this once.
+   depth model (about 150 MB) into the folder. You only need to do this once. Every model it
+   downloads is checked (exact size, and SHA-256 where known) and ONNX Runtime and DirectML must carry
+   Microsoft's signature; anything that doesn't match is deleted.
+
+Other depth models can also be downloaded from inside StereoForge: tray menu > Depth model, choose one
+marked **(download...)**. It downloads in the background (resuming if interrupted), is checked the same
+way, and StereoForge switches to it when it's ready.
 
 `StereoForge.exe` is already built. If Windows SmartScreen warns about it ("unknown publisher"),
 choose **More info > Run anyway**. It isn't signed because it's a personal build.
@@ -91,6 +97,9 @@ Check with **Ctrl+Alt+D** (depth view): near things should be white, far things 
 | Ctrl+Alt+P | save this frame: the 3D picture and depth map as PNGs (tray > Open the saved frames folder) |
 | Ctrl+Alt+T | 3D test pattern, no game needed |
 | Ctrl+Alt+B | A/B compare: your dominance setting vs an even 50/50 split (one tone = yours, two = 50/50; not saved) |
+| Ctrl+Alt+M | Depth follows movement (motion compensation) on/off (two tones = on, one = off) |
+| Ctrl+Alt+G | Fill gaps behind objects on/off (two tones = on, one = off) |
+| Ctrl+Alt+V | Show only the shifted eye, flat, for tuning (two tones = on, one = off) |
 | Ctrl+Alt+PgUp / PgDn | game depth: more depth up close / in the distance |
 | Ctrl+Alt+Q | quit StereoForge |
 
@@ -130,6 +139,13 @@ They're kept at the end of the settings file as `[game: program.exe]` sections, 
 - **Ctrl+Alt+T** shows a 3D test pattern on the screen the mouse is on: a blue square behind the
   screen, green at it, red in front, and an L that only your left eye should see (R for the right).
   If the letters are the wrong way round, swap eyes (Ctrl+Alt+S). Depth changes show at once.
+  Press **Ctrl+Alt+T again** for the 3D test scene: made-up shapes (squares at three depths, a thin pole,
+  a ball, a striped background) sent through StereoForge's real 3D engine with your settings, so you
+  can judge edges, gaps and sharpening on known shapes. A third press ends it.
+- If StereoForge ever crashes, it writes `StereoForge_crash.dmp` next to the log, with the details a
+  developer needs to find the cause. Attach it (and the log) when you report it.
+- If a game gives no picture at all in fullscreen, StereoForge says so: exclusive fullscreen can't be
+  captured by Windows, so switch the game to borderless (or windowed) fullscreen.
 - **Ctrl+Alt+P** saves what StereoForge is showing (the side-by-side picture and the depth map) in
   the `captures` folder. Handy for showing a problem.
 - Tray menu > **Keep HUD boxes flat**: ready-made boxes (crosshair, corners) that stay at the screen

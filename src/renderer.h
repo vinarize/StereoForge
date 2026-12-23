@@ -48,12 +48,16 @@ public:
     // Draws a side-by-side test pattern (no game needed): squares behind, at
     // and in front of the screen, and an L / R mark for each eye.
     bool DrawTestPattern(UINT eyeW, UINT eyeH, float strength, bool swapEyes);
+    bool DrawTestScene(UINT eyeW, UINT eyeH, const Config& cfg);   // made-up picture + depth through the real 3D path
 
 private:
     template <class T> using ComPtr = Microsoft::WRL::ComPtr<T>;
 
     bool EnsureSource(UINT w, UINT h);
     bool EnsureMotion(int mw, int mh, int lowW, int lowH);
+    void DrawEyes(const Config& cfg, bool showDepth, ID3D11ShaderResourceView* stereoDepth, UINT eyeW, UINT eyeH);
+    bool m_testScene = false;
+    UINT m_testW = 0, m_testH = 0;
     bool EnsureOutput(UINT eyeW, UINT eyeH);
     bool EnsureSmall(int w, int h);
     bool EnsureLow(int w, int h, int gw, int gh);

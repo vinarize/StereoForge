@@ -1,4 +1,5 @@
 #include "sr_direct.h"
+#include <cwchar>
 #include "config.h"
 
 #include <cstring>
@@ -79,8 +80,25 @@ bool SRDirect::LoadRuntime()
         UINT len = 0;
         if (size && GetFileVersionInfoW(dxPath.c_str(), 0, size, vi.data()) &&
             VerQueryValueW(vi.data(), L"\\", reinterpret_cast<void**>(&ffi), &len) && ffi)
-            Log("SR: Leia runtime %u.%u.%u.%u", HIWORD(ffi->dwFileVersionMS), LOWORD(ffi->dwFileVersionMS),
-                HIWORD(ffi->dwFileVersionLS), LOWORD(ffi->dwFileVersionLS));
+        {
+            const unsigned v[4] = { HIWORD(ffi->dwFileVersionMS), LOWORD(ffi->dwFileVersionMS),
+                                    HIWORD(ffi->dwFileVersionLS), LOWORD(ffi->dwFileVersionLS) };
+            Log("SR: Leia runtime %u.%u.%u.%u", v[0], v[1], v[2], v[3]);
+            // Versions StereoForge has been run with. Another version is
+            // allowed (it usually works), but if Leia changed the parts it
+            // calls, 3D may fail or look wrong, so say so once.
+            static const unsigned known[][3] = { { 1, 0, 3 } };
+            bool ok = false;
+            for (const auto& k : known) ok |= (v[0] == k[0] && v[1] == k[1] && v[2] == k[2]);
+            if (!ok)
+            {
+                Log("SR: warning: StereoForge hasn't been tested with this Leia runtime (tested: 1.0.3)");
+                wchar_t note[200];
+                swprintf_s(note, L"Leia runtime %u.%u.%u is newer or older than the one StereoForge was tested with (1.0.3).\n"
+                                 L"If 3D fails or looks wrong, please report it.", v[0], v[1], v[2]);
+                m_versionNote = note;
+            }
+        }
     }
     std::string& e = m_error;
     bool ok = Get(m_core, "newSRContext", m_newContext, e) &&

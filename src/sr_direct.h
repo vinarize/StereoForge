@@ -25,6 +25,7 @@ public:
     // isn't installed or can't be reached; Error() says why.
     bool Init(ID3D11Device* device, ID3D11DeviceContext* context);
     const std::string& Error() const { return m_error; }
+    const std::wstring& VersionNote() const { return m_versionNote; }   // set when the Leia runtime is one StereoForge wasn't tested with
     // Refreshes ahead the eye tracking predicts (1..3); used from the next weaver.
     // A folder to look in first for Leia's runtime (the sr_path setting).
     void SetRuntimeFolder(const std::wstring& folder) { m_userFolder = folder; }
@@ -104,4 +105,5 @@ private:
     ComPtr<IDCompositionVisual> m_visual;
 
     std::string m_error;
+    std::wstring m_versionNote;
 };

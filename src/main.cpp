@@ -11,6 +11,7 @@
 // controller, keyboard and mouse keep working. It lives in the tray.
 
 #include <windows.h>
+#include <dbghelp.h>
 #include <shellapi.h>
 #include <dwmapi.h>
 #include <tlhelp32.h>
@@ -34,16 +35,18 @@
 #include "gamedepth.h"
 #include "sliders.h"
 #include "stats.h"
+#include "download.h"
 #include "renderer.h"
 
 namespace
 {
     constexpr UINT WM_TRAY = WM_APP + 1;
+    constexpr UINT WM_DOWNLOAD_DONE = WM_APP + 7;
 
     enum : int
     {
         HK_TOGGLE = 1, HK_DEPTH_UP, HK_DEPTH_DOWN, HK_POP_MORE, HK_POP_LESS,
-        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS, HK_SAVE_FRAME, HK_TEST, HK_AB,
+        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS, HK_SAVE_FRAME, HK_TEST, HK_AB, HK_MOTION, HK_GAP, HK_PREVIEW,
     };
     enum : UINT
     {
@@ -92,11 +95,14 @@ namespace
         GameDepth gameDepth;
         SliderPanel sliders;
         StatsWindow stats;
+        ModelDownload download;         // a depth model being downloaded from the tray menu
+        std::wstring downloadKey;
         unsigned statTicks = 0;         // the log gets every second set of numbers
         bool paused = false;            // the game isn't in front: no capture work, no depth
         DWORD idleSince = 0;            // when 3D last went off (for unloading the model)
         bool depthUnloaded = false;
         bool testPattern = false;       // showing the 3D test pattern instead of a game
+        bool testScene = false;         // its second stage: a made-up scene through the real 3D path
         RECT testArea{};
         DWORD testDrawn = 0;
         float testStrength = -1.0f;
@@ -142,6 +148,9 @@ namespace
         float fps = 0.0f;
         unsigned depthCount = 0;
         bool warnedDepthFail = false;
+        DWORD captureStart = 0;          // when capture of this window began
+        unsigned framesSinceStart = 0;   // frames received from it since
+        bool warnedNoFrames = false;
         std::wstring modelLabel;
     } g;
 
@@ -523,6 +532,9 @@ namespace
             Notify(L"Couldn't capture \"" + WindowTitle(target) + L"\". Is it a game window (not minimised)?", true);
             return;
         }
+        g.captureStart = GetTickCount();
+        g.framesSinceStart = 0;
+        g.warnedNoFrames = false;
         // This game's own settings, if it has some.
         const std::wstring exe = IsNotAGame(target) ? std::wstring() : ExeName(target);
         UseSettingsFor(exe);
@@ -543,6 +555,8 @@ namespace
         else
         {
             Log("Output: built-in 3D (Leia SR runtime), no Stereo Loom needed");
+            static bool warned = false;
+            if (!warned && !g.sr.VersionNote().empty()) { warned = true; Notify(g.sr.VersionNote()); }
             // The 3D picture covers the whole game, so you can't see what's
             // really on top underneath it. If another window (the Xbox app,
             // File Explorer...) lies over the game, your clicks would land on
@@ -674,6 +688,68 @@ namespace
     const int kRates[] = { 0, 30, 20, 15 };   // depth updates a second (0 = every frame)
 
     std::wstring ModelPath(const ModelInfo& m) { return g.dir + L"\\models\\" + m.file; }
+
+    // Where the downloadable models come from, with their exact size and
+    // SHA-256 (taken from the genuine files). The two largest are checked by
+    // exact size only. ZipDepth comes in the release zip; YOLO26 and MiDaS are
+    // made by export_models.bat.
+    struct ModelSource
+    {
+        const wchar_t* key;
+        const wchar_t* url1;
+        const wchar_t* url2;
+        unsigned long long size;
+        const char* sha256;
+    };
+    const ModelSource kSources[] = {
+        { L"v3", L"https://huggingface.co/Jens-Duttke/Depth-Anything-3-MONO-ONNX/resolve/main/da-v3-mono-large_fp16_opset21_optimized.onnx",
+          nullptr, 687732291ull, "" },
+        { L"v3base", L"https://huggingface.co/zerochocobo/DepthAnything3_ONNX/resolve/main/da3_base.onnx",
+          L"https://huggingface.co/zerochocobo/DepthAnything3_ONNX/resolve/main/models/DA3/da3_base.onnx",
+          393887671ull, "a2230abae51a8a07e52196e8fedc923bdd29630e9b3cc80f085964000ed573fa" },
+        { L"v3small", L"https://huggingface.co/zerochocobo/DepthAnything3_ONNX/resolve/main/da3_small.onnx",
+          L"https://huggingface.co/zerochocobo/DepthAnything3_ONNX/resolve/main/models/DA3/da3_small.onnx",
+          100704575ull, "d659ca25f1c665d5c064a64294d5fd0303e456aa94bf224a7777d9682cac7a39" },
+        { L"v2large", L"https://huggingface.co/onnx-community/depth-anything-v2-large/resolve/main/onnx/model_fp16.onnx",
+          nullptr, 668656405ull, "" },
+        { L"v2base", L"https://huggingface.co/onnx-community/depth-anything-v2-base/resolve/main/onnx/model_fp16.onnx",
+          nullptr, 194570657ull, "822e6c12f36cd46753dcf229ce87199310533de2d533a527756b8ef30a76d158" },
+    };
+    const ModelSource* SourceOf(const wchar_t* key)
+    {
+        for (const auto& s : kSources) if (!wcscmp(s.key, key)) return &s;
+        return nullptr;
+    }
+
+    // Tray menu, a model not downloaded yet: offer to download it.
+    void OfferDownload(const ModelInfo& mi)
+    {
+        const ModelSource* src = SourceOf(mi.key);
+        if (!src)
+        {
+            Notify(std::wstring(mi.label) + L" isn't downloaded. " +
+                   (wcsncmp(mi.key, L"zipdepth", 8) == 0 ? L"It comes in the release zip's models folder."
+                                                         : L"Run export_models.bat (needs Python) to make it."), true);
+            return;
+        }
+        if (g.download.Busy())
+        {
+            Notify(L"Another model is downloading (" + std::to_wstring(g.download.Percent()) + L"%). One at a time.");
+            return;
+        }
+        wchar_t q[400];
+        swprintf_s(q, L"Download %ls (about %llu MB) from Hugging Face?\n\nIt's checked when it arrives (%ls) and only used if it matches. "
+                      L"StereoForge keeps working meanwhile; an interrupted download resumes next time.",
+                   mi.label, src->size / 1000000ull, src->sha256[0] ? L"size and SHA-256" : L"exact size");
+        if (MessageBoxW(g.hwnd, q, L"StereoForge", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES) return;
+        std::vector<std::wstring> urls{ src->url1 };
+        if (src->url2) urls.push_back(src->url2);
+        if (g.download.Start(ModelPath(mi), urls, src->size, src->sha256, g.hwnd, WM_DOWNLOAD_DONE))
+        {
+            g.downloadKey = mi.key;
+            Notify(std::wstring(L"Downloading ") + mi.label + L"... (the tray menu shows progress)");
+        }
+    }
 
     // Works out which model file to use from the depth_model setting, falling
     // back to V2 if the chosen one hasn't been downloaded, and starts the
@@ -1073,6 +1149,7 @@ namespace
     {
         if (!g.testPattern) return;
         g.testPattern = false;
+        g.testScene = false;
         g.sr.Hide();
         g.renderer.ReleaseFrameResources();
         Log("Test pattern off");
@@ -1097,13 +1174,34 @@ namespace
         g.testPattern = true;
         Log("Test pattern on");
         Notify(L"3D test pattern: blue square behind the screen, green at it, red in front.\n"
-               L"Shut your right eye: you should see L. Tray menu or Ctrl+Alt+T to end.");
+               L"Shut your right eye: you should see L. Ctrl+Alt+T again for a 3D scene through the real 3D engine.");
+    }
+
+    // Ctrl+Alt+T: the eye check, then the 3D-path scene, then off.
+    void NextTestStage()
+    {
+        if (!g.testPattern) { StartTestPattern(); return; }
+        if (!g.testScene)
+        {
+            g.testScene = true;
+            Log("Test pattern: 3D scene through the real 3D path");
+            Notify(L"3D test scene: made-up shapes through StereoForge's real 3D engine, with your settings.\n"
+                   L"Watch the edges of the squares, the thin pole and the ball for tearing or smearing. Ctrl+Alt+T again to end.");
+            return;
+        }
+        StopTestPattern();
     }
 
     void PresentTestPattern()
     {
         const UINT eyeW = (UINT)std::max<LONG>(64, (g.testArea.right - g.testArea.left) / 2);
         const UINT eyeH = (UINT)std::max<LONG>(64, g.testArea.bottom - g.testArea.top);
+        if (g.testScene)
+        {
+            if (!g.renderer.DrawTestScene(eyeW, eyeH, g.cfg)) { StopTestPattern(); return; }
+            g.sr.Present(g.testArea, g.renderer.Output(), g.renderer.OutputSrv(), eyeW * 2, eyeH);
+            return;
+        }
         if (g.testStrength != g.cfg.strength || g.testSwap != g.cfg.swapEyes || !g.renderer.Output())
         {
             if (!g.renderer.DrawTestPattern(eyeW, eyeH, std::max(g.cfg.strength, 0.004f), g.cfg.swapEyes)) { StopTestPattern(); return; }
@@ -1210,9 +1308,11 @@ namespace
         {
             const ModelInfo& mi = kModels[i];
             const bool have = FileExists(ModelPath(mi)) || (i == kV2Small);
+            const bool downloading = g.download.Busy() && g.downloadKey == mi.key;
             std::wstring text = mi.label;
-            if (!have) text += L"  (not downloaded)";
-            AppendMenuW(models, MF_STRING | (cur == mi.key ? MF_CHECKED : 0) | (have ? 0 : MF_GRAYED),
+            if (downloading) text += L"  (downloading " + std::to_wstring(g.download.Percent()) + L"%)";
+            else if (!have) text += SourceOf(mi.key) ? L"  (download...)" : L"  (not downloaded)";
+            AppendMenuW(models, MF_STRING | (cur == mi.key ? MF_CHECKED : 0) | (downloading ? MF_GRAYED : 0),
                         ID_MODEL_FIRST + (UINT)i, text.c_str());
         }
         AppendMenuW(m, MF_POPUP, (UINT_PTR)models, L"Depth model");
@@ -1327,7 +1427,7 @@ namespace
         case ID_STATS:       ToggleStats(); break;
         case ID_SAVE_FRAME:  SaveFrameNow(); break;
         case ID_RESHADE_CHECK: CheckReShade(); break;
-        case ID_TEST:        if (g.testPattern) StopTestPattern(); else StartTestPattern(); break;
+        case ID_TEST:        NextTestStage(); break;
         case ID_CAPTURES:
         {
             const std::wstring dir = g.dir + L"\\captures";
@@ -1432,7 +1532,11 @@ namespace
         }
         default:
             if (id >= ID_MODEL_FIRST && id < ID_MODEL_FIRST + sizeof(kModels) / sizeof(kModels[0]))
-                SwitchModel(kModels[id - ID_MODEL_FIRST].key);
+            {
+                const ModelInfo& mi = kModels[id - ID_MODEL_FIRST];
+                if (FileExists(ModelPath(mi)) || id - ID_MODEL_FIRST == kV2Small) SwitchModel(mi.key);
+                else OfferDownload(mi);
+            }
             else if (id >= ID_DOM_FIRST && id <= ID_DOM_FIRST + 2)
             {
                 g.cfg.dominantEye = (int)(id - ID_DOM_FIRST);
@@ -1531,8 +1635,32 @@ namespace
         case HK_SLIDERS:     ShowSliders(); break;
         case HK_STATS:       ToggleStats(); break;
         case HK_SAVE_FRAME:  SaveFrameNow(); break;
-        case HK_TEST:        if (g.testPattern) StopTestPattern(); else StartTestPattern(); break;
+        case HK_TEST:        NextTestStage(); break;
         case HK_AB:          ToggleDominanceAB(); break;
+        // Quick switches for comparing in the moment. Two tones = on, one = off.
+        case HK_MOTION:
+        {
+            const Config old = g.cfg;
+            g.cfg.motionComp = !g.cfg.motionComp;
+            SaveSettings(); SettingsChanged(old);
+            Tones(g.cfg.motionComp ? 2 : 1);
+            Log("Hotkey: depth follows movement %s", g.cfg.motionComp ? "on" : "off");
+            break;
+        }
+        case HK_GAP:
+        {
+            const Config old = g.cfg;
+            g.cfg.gapFill = g.cfg.gapFill > 0.0f ? 0.0f : 1.0f;
+            SaveSettings(); SettingsChanged(old);
+            Tones(g.cfg.gapFill > 0.0f ? 2 : 1);
+            Log("Hotkey: gap fill %s", g.cfg.gapFill > 0.0f ? "on" : "off (stretch)");
+            break;
+        }
+        case HK_PREVIEW:
+            g.renderer.SetPreviewShifted(!g.renderer.PreviewShifted());
+            Tones(g.renderer.PreviewShifted() ? 2 : 1);
+            Log("Hotkey: shifted-eye preview %s", g.renderer.PreviewShifted() ? "on" : "off");
+            break;
         case HK_GAME_NEAR:   g.cfg.gameDepthScale = std::max(0.001f, g.cfg.gameDepthScale / 1.25f); SaveSettings(); break;
         case HK_GAME_FAR:    g.cfg.gameDepthScale = std::min(10.0f, g.cfg.gameDepthScale * 1.25f); SaveSettings(); break;
         }
@@ -1551,6 +1679,16 @@ namespace
         {
         case WM_HOTKEY:
             Hotkey((int)wp);
+            return 0;
+        case WM_DOWNLOAD_DONE:
+            if (wp)
+            {
+                const ModelInfo* mi = FindModel(g.downloadKey.c_str());
+                Notify(std::wstring(mi ? mi->label : L"The model") + L" downloaded and checked. Switching to it.");
+                if (mi) SwitchModel(mi->key);
+            }
+            else
+                Notify(L"Download failed: " + Widen(g.download.Error()), true);
             return 0;
         case WM_TRAY:
             if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_CONTEXTMENU || LOWORD(lp) == WM_LBUTTONUP) ShowMenu();
@@ -1583,6 +1721,9 @@ namespace
             { HK_SAVE_FRAME, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'P',      "Ctrl+Alt+P" },
             { HK_TEST,       MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'T',      "Ctrl+Alt+T" },
             { HK_AB,         MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'B',      "Ctrl+Alt+B" },
+            { HK_MOTION,     MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'M',      "Ctrl+Alt+M" },
+            { HK_GAP,        MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G',      "Ctrl+Alt+G" },
+            { HK_PREVIEW,    MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V',      "Ctrl+Alt+V" },
     };
 
     // Some games (DOOM: The Dark Ages among them) switch off other programs'
@@ -1788,6 +1929,17 @@ namespace
         }
     }
 
+    // A window covering its whole monitor (fullscreen, exclusive or borderless).
+    bool FillsItsScreen(HWND h)
+    {
+        RECT r{};
+        if (!GetWindowRect(h, &r)) return false;
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi)) return false;
+        return r.left <= mi.rcMonitor.left && r.top <= mi.rcMonitor.top && r.right >= mi.rcMonitor.right && r.bottom >= mi.rcMonitor.bottom;
+    }
+
     void Tick()
     {
         if (g.capture.Closed() || !IsWindow(g.target))
@@ -1804,7 +1956,21 @@ namespace
 
         ID3D11Texture2D* tex = nullptr;
         UINT cw = 0, ch = 0;
-        if (!g.capture.AcquireLatest(&tex, cw, ch)) return;
+        if (!g.capture.AcquireLatest(&tex, cw, ch))
+        {
+            // Not one picture in 5 s from a window that fills its screen:
+            // most likely exclusive fullscreen, which Windows won't let
+            // anything capture. Say so instead of silently staying 2D.
+            if (!g.framesSinceStart && !g.warnedNoFrames && GetTickCount() - g.captureStart > 5000 && FillsItsScreen(g.target))
+            {
+                g.warnedNoFrames = true;
+                Log("Capture: no frames in 5 s from a fullscreen window (exclusive fullscreen?)");
+                Notify(L"No picture from \"" + WindowTitle(g.target) + L"\". If it's in exclusive fullscreen, switch the game to "
+                       L"borderless (or windowed) fullscreen in its display settings: Windows can't capture exclusive fullscreen.", true);
+            }
+            return;
+        }
+        ++g.framesSinceStart;
 
         // The game isn't in front (the 3D has stepped aside), or it's minimised:
         // nothing is shown, so skip the work and leave the GPU to everything else.
@@ -1991,6 +2157,13 @@ namespace
 // in a broken program, so it does as little as possible: no heap, no locks,
 // just plain writes to the log file through a handle opened at start-up.
 static HANDLE g_crashLog = INVALID_HANDLE_VALUE;
+// A crash dump (StereoForge_crash.dmp, next to the log) for real debugging.
+// Everything it needs is prepared at start-up: the filter can't safely load
+// libraries or allocate.
+typedef BOOL(WINAPI* MiniDumpWriteDumpFn)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION,
+                                         PMINIDUMP_USER_STREAM_INFORMATION, PMINIDUMP_CALLBACK_INFORMATION);
+static MiniDumpWriteDumpFn g_miniDump = nullptr;
+static wchar_t g_dumpPath[MAX_PATH] = {};
 
 static void CrashWrite(const char* fmt, ...)
 {
@@ -2074,6 +2247,24 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep)
         }
     }
     FlushFileBuffers(g_crashLog);
+    // Then the dump, after the plain-text record, so a failure here loses nothing.
+    if (g_miniDump && g_dumpPath[0])
+    {
+        HANDLE f = CreateFileW(g_dumpPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f != INVALID_HANDLE_VALUE)
+        {
+            MINIDUMP_EXCEPTION_INFORMATION mei{};
+            mei.ThreadId = GetCurrentThreadId();
+            mei.ExceptionPointers = ep;
+            mei.ClientPointers = FALSE;
+            const BOOL ok = g_miniDump(GetCurrentProcess(), GetCurrentProcessId(), f,
+                                       (MINIDUMP_TYPE)(MiniDumpWithIndirectlyReferencedMemory | MiniDumpScanMemory | MiniDumpWithThreadInfo),
+                                       &mei, nullptr, nullptr);
+            CloseHandle(f);
+            CrashWrite(ok ? "CRASH: dump written to StereoForge_crash.dmp" : "CRASH: couldn't write the dump file");
+            FlushFileBuffers(g_crashLog);
+        }
+    }
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -2097,7 +2288,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogInit(g.logPath);
     g_crashLog = CreateFileW(g.logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Log("StereoForge v47 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    {
+        // Prepared now, used only if StereoForge crashes.
+        std::wstring dump = g.logPath;
+        const size_t slash = dump.find_last_of(L"\\/");
+        dump = (slash == std::wstring::npos ? std::wstring() : dump.substr(0, slash + 1)) + L"StereoForge_crash.dmp";
+        if (dump.size() < MAX_PATH) wcscpy_s(g_dumpPath, dump.c_str());
+        wchar_t sys[MAX_PATH] = {};
+        GetSystemDirectoryW(sys, MAX_PATH);
+        if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
+            g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
+    }
+    Log("StereoForge v48 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

@@ -224,6 +224,7 @@ void Renderer::ReleaseFrameResources()
 {
     if (m_ctx) { m_ctx->ClearState(); m_ctx->Flush(); }
     m_src.Reset(); m_srcSrgb.Reset(); m_srcUnorm.Reset(); m_srcW = m_srcH = 0;
+    m_testScene = false;
     m_small.Reset(); m_smallRtv.Reset(); m_smallW = m_smallH = 0; m_pendingSlot = -1;
     for (int i = 0; i < kRing; ++i) { m_staging[i].Reset(); m_slotFrame[i] = -1; }
     m_depthLow.Reset(); m_guide.Reset(); m_depthLowSrv.Reset(); m_guideSrv.Reset();
@@ -686,25 +687,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     }
 
     // 4. Both eyes, side by side.
-    for (int eye = 0; eye < 2; ++eye)
-    {
-        float sign = eye == 0 ? 1.0f : -1.0f;   // +1: left eye
-        if (cfg.swapEyes) sign = -sign;
-        // Tuning preview: both halves show the eye that carries the shift
-        // (the one opposite the dominant eye; the right without one), flat.
-        if (m_previewShifted) sign = cfg.dominantEye == 2 ? 1.0f : -1.0f;
-        // Dominant eye: it sees the game's own picture and the other eye
-        // takes all of the 3D shift (the same depth in total).
-        const bool leftView = sign > 0.0f;
-        // `dominance` is the other eye's share of the total shift: 1 = all of it, 0.5 = even.
-        const float dom = m_domOverride >= 0.0f ? m_domOverride : cfg.dominance;
-        m_eyeScale = cfg.dominantEye == 0 ? 1.0f
-                   : ((cfg.dominantEye == 1) == leftView ? 2.0f * (1.0f - dom) : 2.0f * dom);
-        SetParams(m_lowW ? 1.0f / m_lowW : 0, m_lowH ? 1.0f / m_lowH : 0, 0, 0, sign, cfg, showDepth);
-        ID3D11ShaderResourceView* srvs[2] = { m_srcSrgb.Get(), stereoDepth };
-        Draw(m_outRtv.Get(), (float)(eye * eyeW), 0, (float)eyeW, (float)eyeH, m_psStereo.Get(), srvs, 2);
-    }
-    m_eyeScale = 1.0f;
+    DrawEyes(cfg, showDepth, stereoDepth, eyeW, eyeH);
 
     ID3D11ShaderResourceView* none[5] = {};
     m_ctx->PSSetShaderResources(0, 5, none);
@@ -804,6 +787,113 @@ bool Renderer::SaveFrame(const std::wstring& base, std::string& error)
             if (!WritePng(base + L"_depth.png", w, h, w, grey.data(), GUID_WICPixelFormat8bppGray, error)) return false;
         }
     }
+    return true;
+}
+
+// Both eyes into the side-by-side texture, from the picture in m_src and the
+// depth in stereoDepth.
+void Renderer::DrawEyes(const Config& cfg, bool showDepth, ID3D11ShaderResourceView* stereoDepth, UINT eyeW, UINT eyeH)
+{
+    for (int eye = 0; eye < 2; ++eye)
+    {
+        float sign = eye == 0 ? 1.0f : -1.0f;   // +1: left eye
+        if (cfg.swapEyes) sign = -sign;
+        // Tuning preview: both halves show the eye that carries the shift
+        // (the one opposite the dominant eye; the right without one), flat.
+        if (m_previewShifted) sign = cfg.dominantEye == 2 ? 1.0f : -1.0f;
+        // Dominant eye: it sees the game's own picture and the other eye
+        // takes all of the 3D shift (the same depth in total).
+        const bool leftView = sign > 0.0f;
+        // `dominance` is the other eye's share of the total shift: 1 = all of it, 0.5 = even.
+        const float dom = m_domOverride >= 0.0f ? m_domOverride : cfg.dominance;
+        m_eyeScale = cfg.dominantEye == 0 ? 1.0f
+                   : ((cfg.dominantEye == 1) == leftView ? 2.0f * (1.0f - dom) : 2.0f * dom);
+        SetParams(m_lowW ? 1.0f / m_lowW : 0, m_lowH ? 1.0f / m_lowH : 0, 0, 0, sign, cfg, showDepth);
+        ID3D11ShaderResourceView* srvs[2] = { m_srcSrgb.Get(), stereoDepth };
+        Draw(m_outRtv.Get(), (float)(eye * eyeW), 0, (float)eyeW, (float)eyeH, m_psStereo.Get(), srvs, 2);
+    }
+    m_eyeScale = 1.0f;
+}
+
+// The 3D test scene: a made-up picture and depth map through the real 3D path
+// (the parallax search, refinement, gap handling and sharpening), so changes
+// to it can be judged on known shapes. Blue square behind the screen, green
+// at it, red in front, a thin pole, a ball and a striped background (stripes
+// show stretching or tearing at once).
+bool Renderer::DrawTestScene(UINT eyeW, UINT eyeH, const Config& cfg)
+{
+    const UINT sw = eyeW * 2, sh = eyeH;   // the picture at the screen's full width, like a game
+    if (!EnsureSource(sw, sh) || !EnsureOutput(eyeW, eyeH)) return false;
+    if (!m_testScene || m_testW != eyeW || m_testH != eyeH)
+    {
+        std::vector<uint32_t> px((size_t)sw * sh);
+        std::vector<uint16_t> dp((size_t)m_fullW * m_fullH);
+        auto bgra = [](int r, int g, int b) { return (uint32_t)b | ((uint32_t)g << 8) | ((uint32_t)r << 16) | 0xFF000000u; };
+        auto half = [](float f) {   // float to 16-bit float (values 0..1 here)
+            uint32_t x; memcpy(&x, &f, 4);
+            const uint32_t e = (x >> 23) & 0xFF;
+            if (e < 103) return (uint16_t)0;
+            return (uint16_t)(((x >> 16) & 0x8000) | ((e - 112) << 10) | ((x >> 13) & 0x3FF));
+        };
+        // Each object: its picture and its depth (0 far .. 1 near), in 0..1 coordinates.
+        auto depthAt = [&](float u, float v, int* obj) {
+            float n = 0.12f + 0.35f * std::max(0.0f, (v - 0.7f) / 0.3f);   // a wall, the floor coming nearer
+            *obj = 0;
+            const float a = (float)sh / (float)sw * 2.0f;                  // keeps squares square on screen
+            const struct { float cx, cy, half, n; int id; } sq[3] = {
+                { 0.20f, 0.45f, 0.10f, 0.22f, 1 }, { 0.42f, 0.45f, 0.10f, cfg.convergence, 2 }, { 0.64f, 0.45f, 0.10f, 0.9f, 3 } };
+            for (const auto& q : sq)
+                if (std::fabs(u - q.cx) < q.half * a && std::fabs(v - q.cy) < q.half) { n = q.n; *obj = q.id; }
+            if (std::fabs(u - 0.80f) < 0.006f && v > 0.15f && v < 0.85f) { n = 0.8f; *obj = 4; }   // thin pole
+            const float du = (u - 0.88f) / a, dv = v - 0.62f, r2 = du * du + dv * dv;
+            if (r2 < 0.012f) { n = 0.6f + 0.35f * std::sqrt(1.0f - r2 / 0.012f); *obj = 5; }    // ball
+            return n;
+        };
+        for (UINT y = 0; y < sh; ++y)
+            for (UINT x = 0; x < sw; ++x)
+            {
+                const float u = (x + 0.5f) / sw, v = (y + 0.5f) / sh;
+                int obj; depthAt(u, v, &obj);
+                uint32_t c;
+                switch (obj)
+                {
+                case 1: c = bgra(60, 110, 240); break;
+                case 2: c = bgra(60, 200, 90); break;
+                case 3: c = bgra(235, 70, 55); break;
+                case 4: c = bgra(240, 220, 80); break;
+                case 5: { const int k = 150 + (int)(90 * (1.0f - std::fabs(u - 0.88f) * 20)); c = bgra(std::clamp(k, 0, 255), 120, 200); break; }
+                default:
+                {
+                    const bool stripe = ((x / std::max(1u, sw / 160)) & 1) != 0;   // narrow vertical stripes
+                    const bool grid = (y % std::max(1u, sh / 12)) < 2;
+                    const int base = v > 0.7f ? 70 : 45;
+                    c = grid ? bgra(130, 130, 140) : stripe ? bgra(base + 40, base + 40, base + 50) : bgra(base, base, base + 6);
+                }
+                }
+                // a white frame round each object, to see its edges
+                int o2;
+                if (obj && (depthAt(u - 3.0f / sw, v, &o2), o2 != obj || (depthAt(u + 3.0f / sw, v, &o2), o2 != obj) ||
+                            (depthAt(u, v - 3.0f / sh, &o2), o2 != obj) || (depthAt(u, v + 3.0f / sh, &o2), o2 != obj)))
+                    c = bgra(245, 245, 245);
+                px[(size_t)y * sw + x] = c;
+            }
+        for (UINT y = 0; y < m_fullH; ++y)
+            for (UINT x = 0; x < m_fullW; ++x)
+            {
+                int obj;
+                dp[(size_t)y * m_fullW + x] = half(depthAt((x + 0.5f) / m_fullW, (y + 0.5f) / m_fullH, &obj));
+            }
+        m_ctx->UpdateSubresource(m_src.Get(), 0, nullptr, px.data(), sw * 4, 0);
+        m_ctx->UpdateSubresource(m_depthFull.Get(), 0, nullptr, dp.data(), m_fullW * 2, 0);
+        m_testScene = true; m_testW = eyeW; m_testH = eyeH;
+    }
+    const bool hadDepth = m_haveDepth, hadGame = m_gameLive;
+    m_haveDepth = true; m_gameLive = false;
+    DrawEyes(cfg, false, m_depthFullSrv.Get(), eyeW, eyeH);
+    m_haveDepth = hadDepth; m_gameLive = hadGame;
+    ID3D11ShaderResourceView* none[5] = {};
+    m_ctx->PSSetShaderResources(0, 5, none);
+    m_ctx->Flush();
     return true;
 }
 
