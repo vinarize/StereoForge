@@ -43,8 +43,10 @@ namespace
         float sbsTab;
         float gapFill;
         float sharpen;
+        float edgeGrow;
+        float pad[3];
     };
-    static_assert(sizeof(Params) == 240, "Params must match the shader's cbuffer");
+    static_assert(sizeof(Params) == 256, "Params must match the shader's cbuffer");
 
     int Round14(float v) { return std::max(14, (int)std::lround(v / 14.0f) * 14); }
 
@@ -187,25 +189,27 @@ bool Renderer::LoadShaders(const std::wstring& file)
         return true;
     };
 
-    ComPtr<ID3DBlob> vs, down, up, stereo, game, sbs;
+    ComPtr<ID3DBlob> vs, down, up, stereo, game, sbs, grow;
     if (!compile("VSFull", "vs_5_0", vs) || !compile("PSDownscale", "ps_5_0", down) ||
         !compile("PSUpsample", "ps_5_0", up) || !compile("PSStereo", "ps_5_0", stereo) ||
-        !compile("PSGameDepth", "ps_5_0", game) || !compile("PSCopySBS", "ps_5_0", sbs))
+        !compile("PSGameDepth", "ps_5_0", game) || !compile("PSCopySBS", "ps_5_0", sbs) ||
+        !compile("PSGrowDepth", "ps_5_0", grow))
         return false;
 
     ComPtr<ID3D11VertexShader> nvs;
-    ComPtr<ID3D11PixelShader> nd, nu, ns, ng, nc;
+    ComPtr<ID3D11PixelShader> nd, nu, ns, ng, nc, ngr;
     if (FAILED(m_dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, nvs.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(down->GetBufferPointer(), down->GetBufferSize(), nullptr, nd.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(up->GetBufferPointer(), up->GetBufferSize(), nullptr, nu.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(stereo->GetBufferPointer(), stereo->GetBufferSize(), nullptr, ns.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(game->GetBufferPointer(), game->GetBufferSize(), nullptr, ng.GetAddressOf())) ||
-        FAILED(m_dev->CreatePixelShader(sbs->GetBufferPointer(), sbs->GetBufferSize(), nullptr, nc.GetAddressOf())))
+        FAILED(m_dev->CreatePixelShader(sbs->GetBufferPointer(), sbs->GetBufferSize(), nullptr, nc.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(grow->GetBufferPointer(), grow->GetBufferSize(), nullptr, ngr.GetAddressOf())))
     {
         m_shaderError = "creating shaders failed";
         return false;
     }
-    m_vs = nvs; m_psDown = nd; m_psUp = nu; m_psStereo = ns; m_psGame = ng; m_psCopySbs = nc;
+    m_vs = nvs; m_psDown = nd; m_psUp = nu; m_psStereo = ns; m_psGame = ng; m_psCopySbs = nc; m_psGrow = ngr;
     Log("Shaders loaded (edge refinement: 4 halvings + 2 false-position; 2+2 on a dominant eye)");
     return true;
 }
@@ -219,6 +223,7 @@ void Renderer::ReleaseFrameResources()
     m_depthLow.Reset(); m_guide.Reset(); m_depthLowSrv.Reset(); m_guideSrv.Reset();
     m_lowW = m_lowH = m_guideW = m_guideH = 0; m_haveDepth = false;
     m_depthFull.Reset(); m_out.Reset(); m_outSrv.Reset(); m_depthFullRtv.Reset(); m_outRtv.Reset(); m_depthFullSrv.Reset();
+    m_depthGrow.Reset(); m_depthGrowRtv.Reset(); m_depthGrowSrv.Reset();
     m_depthPrev.Reset(); m_depthPrevSrv.Reset(); m_havePrevGame = false;
     m_eyeW = m_eyeH = m_fullW = m_fullH = 0; m_sharedHandle = nullptr;
 }
@@ -244,6 +249,7 @@ bool Renderer::EnsureOutput(UINT eyeW, UINT eyeH)
 {
     if (m_out && eyeW == m_eyeW && eyeH == m_eyeH) return true;
     m_out.Reset(); m_outRtv.Reset(); m_outSrv.Reset(); m_depthFull.Reset(); m_depthFullRtv.Reset(); m_depthFullSrv.Reset();
+    m_depthGrow.Reset(); m_depthGrowRtv.Reset(); m_depthGrowSrv.Reset();
     m_sharedHandle = nullptr;
 
     // Both eyes side by side, sRGB-typed (Katanga receivers read that as left eye first).
@@ -279,6 +285,16 @@ bool Renderer::EnsureOutput(UINT eyeW, UINT eyeH)
         Log("Renderer: could not make the depth texture");
         m_out.Reset();
         return false;
+    }
+    // The AI depth with its near edges grown (edge_grow); optional, the plain one is used without it.
+    m_depthGrow.Reset(); m_depthGrowRtv.Reset(); m_depthGrowSrv.Reset();
+    if (FAILED(MakeTexture(m_dev.Get(), m_fullW, m_fullH, DXGI_FORMAT_R16_FLOAT,
+                           D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, 0,
+                           m_depthGrow.GetAddressOf())) ||
+        FAILED(m_dev->CreateRenderTargetView(m_depthGrow.Get(), nullptr, m_depthGrowRtv.GetAddressOf())) ||
+        FAILED(m_dev->CreateShaderResourceView(m_depthGrow.Get(), nullptr, m_depthGrowSrv.GetAddressOf())))
+    {
+        m_depthGrow.Reset(); m_depthGrowRtv.Reset(); m_depthGrowSrv.Reset();
     }
     // Last frame's game depth, for the shimmer filter.
     m_depthPrev.Reset(); m_depthPrevSrv.Reset();
@@ -390,6 +406,7 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     p.sbsTab = cfg.sbsTab ? 1.0f : 0.0f;
     p.gapFill = cfg.gapFill;
     p.sharpen = cfg.shiftSharpen;
+    p.edgeGrow = (float)cfg.edgeGrow;
     {
         const auto rects = cfg.FlatRectList();
         p.rectCount = (int)std::min<size_t>(rects.size(), 8);
@@ -570,6 +587,19 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         Draw(m_depthFullRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psUp.Get(), srvs, 3);
     }
 
+    // 3b. AI depth: grow near edges a couple of pixels sideways. The model's
+    // edges sit a pixel or two inside the picture's (and are soft), so an
+    // object's outermost pixels counted as background and stayed behind when
+    // it shifted: a thin copy of its outline on the far side of the gap.
+    ID3D11ShaderResourceView* stereoDepth = m_depthFullSrv.Get();
+    if (m_haveDepth && !m_gameLive && cfg.edgeGrow > 0 && m_psGrow && m_depthGrowRtv)
+    {
+        SetParams(0, 0, 0, 0, 0, cfg, showDepth);
+        ID3D11ShaderResourceView* srvs[2] = { nullptr, m_depthFullSrv.Get() };
+        Draw(m_depthGrowRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psGrow.Get(), srvs, 2);
+        stereoDepth = m_depthGrowSrv.Get();
+    }
+
     // 4. Both eyes, side by side.
     for (int eye = 0; eye < 2; ++eye)
     {
@@ -586,7 +616,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         m_eyeScale = cfg.dominantEye == 0 ? 1.0f
                    : ((cfg.dominantEye == 1) == leftView ? 2.0f * (1.0f - dom) : 2.0f * dom);
         SetParams(m_lowW ? 1.0f / m_lowW : 0, m_lowH ? 1.0f / m_lowH : 0, 0, 0, sign, cfg, showDepth);
-        ID3D11ShaderResourceView* srvs[2] = { m_srcSrgb.Get(), m_depthFullSrv.Get() };
+        ID3D11ShaderResourceView* srvs[2] = { m_srcSrgb.Get(), stereoDepth };
         Draw(m_outRtv.Get(), (float)(eye * eyeW), 0, (float)eyeW, (float)eyeH, m_psStereo.Get(), srvs, 2);
     }
     m_eyeScale = 1.0f;

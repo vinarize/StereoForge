@@ -165,6 +165,11 @@ It won't for games with anti-cheat.
 - **Sharpen the shifted eye** (`shift_sharpen`, 40% by default): undoes the slight softness of resampling.
   It follows how far each eye moves: with a dominant eye, the barely moved dominant eye gets much less
   and the other eye a little more.
+  It skips the filled-in gaps behind objects, so their edges never get dark outlines.
+- **Edge grow** (`edge_grow`, 2 pixels by default, 0 to 4): AI depth's edges are soft and sit a pixel or two
+  inside the picture's, so an object's outermost pixels would be left behind as a thin copy of its outline
+  beside the gap. Growing near edges sideways makes the outline move with the object. Raise it if you
+  still see outlines, lower it if a sliver of background seems stuck to things.
 - **Edge refinement**: each shifted pixel's position is found to well under a pixel on object outlines
   (the search halves the gap 4 times, then finishes with 2 false-position steps; 2+2 on a dominant eye),
   so silhouettes stay steady.

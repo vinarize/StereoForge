@@ -30,6 +30,7 @@ cbuffer Params : register(b0)
     float  sbsTab;       // pass-through input: 1 = top-and-bottom instead of side by side
     float  gapFill;      // 0..1: fill the gaps behind objects from the background side instead of smearing the edge
     float  sharpen;      // 0..1: sharpen the shifted eye(s), against the slight blur of resampling
+    float  edgeGrow;     // AI depth: pixels to grow near edges by, sideways (0..4)
 };
 
 // Fades the outer edge of each eye's view (the left edge of the left eye's,
@@ -142,6 +143,30 @@ float PSUpsample(VSOut i) : SV_Target
     n += nearPop * smoothstep(1.0 - nearRange, 1.0, n);
     // Bands for subtitles and HUD: flat, at the screen.
     if (i.uv.y < flatTop || i.uv.y > 1.0 - flatBottom || InFlatRect(i.uv)) n = convergence + hudDepth;
+    return n;
+}
+
+// ---------------------------------------------------------------------------
+// Pass 2b (AI depth): grow near edges sideways by edgeGrow pixels. The depth
+// model's edges are soft and sit a pixel or two inside the picture's, so an
+// object's outermost pixels would count as background and be left behind
+// when it shifts (a thin copy of its outline beyond the gap). Sideways only:
+// that's the direction the eyes shift.
+float PSGrowDepth(VSOut i) : SV_Target
+{
+    float w, h;
+    depthTex.GetDimensions(w, h);
+    int2 p = int2(i.pos.xy);
+    float n = depthTex.Load(int3(p, 0));
+    int r = (int)edgeGrow;
+    [unroll] for (int k = 1; k <= 4; k++)
+    {
+        if (k <= r)
+        {
+            n = max(n, depthTex.Load(int3(min(p.x + k, (int)w - 1), p.y, 0)));
+            n = max(n, depthTex.Load(int3(max(p.x - k, 0), p.y, 0)));
+        }
+    }
     return n;
 }
 

@@ -137,6 +137,7 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"dominance")    dominance = ToFloat(val, dominance);
     else if (key == L"gap_fill")     gapFill = ToFloat(val, gapFill);
     else if (key == L"shift_sharpen") shiftSharpen = ToFloat(val, shiftSharpen);
+    else if (key == L"edge_grow") edgeGrow = ToInt(val, edgeGrow);
     else if (key == L"hud_depth")    hudDepth = ToFloat(val, hudDepth);
     else if (key == L"ghost_reduction") ghostReduce = ToFloat(val, ghostReduce);
     else if (key == L"sbs_layout")   sbsTab = Lower(val) == L"tab" || Lower(val) == L"top-and-bottom" || Lower(val) == L"topbottom";
@@ -183,6 +184,7 @@ std::wstring Config::Get(const std::wstring& key) const
     if (key == L"dominance")    return f(dominance, L"%.2f");
     if (key == L"gap_fill")     return f(gapFill, L"%.2f");
     if (key == L"shift_sharpen") return f(shiftSharpen, L"%.2f");
+    if (key == L"edge_grow") return i(edgeGrow);
     if (key == L"hud_depth")    return f(hudDepth, L"%.3f");
     if (key == L"ghost_reduction") return f(ghostReduce, L"%.2f");
     if (key == L"sbs_layout")   return sbsTab ? L"tab" : L"sbs";
@@ -196,7 +198,7 @@ const std::vector<std::wstring>& Config::ProfileKeys()
         L"edge_sigma", L"steps", L"depth_max_rate", L"render_scale", L"swap_eyes", L"sbs", L"game_depth",
         L"keyboard_hook", L"game_depth_scale", L"game_depth_smoothing", L"gun_pop", L"gun_range",
         L"near_range", L"flat_top", L"flat_bottom", L"flat_rects", L"dominant_eye", L"edge_fade", L"hud_depth",
-        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen" };
+        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow" };
     return keys;
 }
 
@@ -248,6 +250,7 @@ void Config::Clamp()
     dominance = std::clamp(dominance, 0.5f, 1.0f);
     gapFill = std::clamp(gapFill, 0.0f, 1.0f);
     shiftSharpen = std::clamp(shiftSharpen, 0.0f, 1.0f);
+    edgeGrow = std::clamp(edgeGrow, 0, 4);
 }
 
 std::vector<Config::Rect> Config::FlatRectList() const
@@ -430,6 +433,9 @@ bool Config::Save(const std::wstring& path) const
         "# Sharpen the shifted eye(s), against the slight blur of resampling, 0 to 1. Follows how far\n"
         "# each eye moves: a dominant eye gets much less, the other eye a little more.\n"
         "shift_sharpen = %.2f\n"
+        "# AI depth: grow near edges by this many pixels (0 to 4), so an object's outermost pixels move\n"
+        "# with it instead of being left behind as a thin outline on the far side of the gap.\n"
+        "edge_grow = %d\n"
         "# Floating window: fades each eye's outer edge so things popping out at the sides aren't cut off\n"
         "# by the screen's border (fraction of the width: 0.03 = 3%%; 0 = off).\n"
         "edge_fade = %.3f\n"
@@ -448,7 +454,7 @@ bool Config::Save(const std::wstring& path) const
         Narrow(windowTitle).c_str(), b(autoStart), Narrow(depthModel).c_str(), v3Size, depthWidth, depthSquare, Narrow(depthNorm).c_str(), Narrow(depthOutput).c_str(),
         strength, convergence, depthCurve, temporal, edgeSigma, steps, depthMaxRate, renderScale, b(swapEyes), Narrow(output).c_str(), b(keyboardHook), b(gameDepth), Narrow(sbsGames).c_str(), gameDepthScale, gameDepthSmoothing, gunPop, gunRange,
         nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, Narrow(srPath).c_str(), b(showStats),
-        dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs",
+        dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeGrow, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs",
         idleUnloadMinutes, gpuIndex);
 
     if (!extraLines.empty())
