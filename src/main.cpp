@@ -61,7 +61,7 @@ namespace
         ID_PROF_EXP_FIRST = 1300,   // + index into g.profMenu
         ID_PROF_IMPORT = 1299,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
-        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP,
+        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -939,7 +939,6 @@ namespace
             // shift stays with the dominant eye, more sharpening, more search steps.
             if (g.cfg.dominantEye == 0) g.cfg.dominantEye = 2;
             g.cfg.dominance = 0.8f;
-            g.cfg.gapFill = 1.0f;
             g.cfg.shiftSharpen = 0.4f;
             g.cfg.steps = std::max(g.cfg.steps, 48);
             SaveSettings();
@@ -1254,6 +1253,8 @@ namespace
         else
             AppendMenuW(m, MF_STRING | (g.sbsNext ? MF_CHECKED : 0), ID_SBS, L"The next window I start is side-by-side 3D (game or video)");
         AppendMenuW(m, MF_STRING | (g.cfg.sbsTab ? MF_CHECKED : 0), ID_SBS_TAB, L"...that 3D is top-and-bottom, not side by side");
+        AppendMenuW(m, MF_STRING | (g.cfg.gapFill > 0.0f ? MF_CHECKED : 0), ID_GAP_FILL,
+                    L"Fill gaps behind objects (instead of stretching)");
         AppendMenuW(m, MF_STRING | (g.cfg.motionComp ? MF_CHECKED : 0), ID_MOTION_COMP,
                     L"Depth follows movement (motion compensation)");
         if (g.active && !IsNotAGame(g.target))
@@ -1443,6 +1444,13 @@ namespace
                 Notify(g.renderer.PreviewShifted()
                     ? L"Showing only the shifted eye, flat in both eyes: judge its quality while you move the sliders. Same item to go back to 3D."
                     : L"Back to 3D.");
+            }
+            else if (id == ID_GAP_FILL)
+            {
+                const Config old = g.cfg;
+                g.cfg.gapFill = g.cfg.gapFill > 0.0f ? 0.0f : 1.0f;
+                SaveSettings();
+                SettingsChanged(old);
             }
             else if (id == ID_MOTION_COMP)
             {
@@ -2089,7 +2097,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogInit(g.logPath);
     g_crashLog = CreateFileW(g.logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Log("StereoForge v46 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v47 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

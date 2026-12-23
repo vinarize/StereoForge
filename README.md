@@ -160,8 +160,11 @@ It won't for games with anti-cheat.
   pixel covers (each eye is half the screen's width on the Odyssey), so fine detail doesn't shimmer.
 - **Show only the shifted eye** (tray menu > Dominant eye): both eyes show the shifted eye, flat, so you can
   judge it while moving the sliders.
-- **Gap filling** (`gap_fill`, on by default): the gaps that open up behind objects are filled from the
-  background's own texture instead of stretching the object's edge across them.
+- **Gap filling** (tray menu > Fill gaps behind objects, `gap_fill`, off by default): the gaps that open up
+  behind objects are filled from the background's own texture instead of stretching the object's edge
+  across them. It can help on big gaps over plain, even backgrounds, but where the depth model's edges are
+  soft, people are close together or the background is busy it pastes in fragments, so stretching (off)
+  usually looks more natural. Try it per video.
 - **Sharpen the shifted eye** (`shift_sharpen`, 40% by default): undoes the slight softness of resampling.
   It follows how far each eye moves: with a dominant eye, the barely moved dominant eye gets much less
   and the other eye a little more.
