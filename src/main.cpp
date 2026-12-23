@@ -15,8 +15,10 @@
 #include <dwmapi.h>
 #include <tlhelp32.h>
 #include <dxgi1_6.h>
+#include <commdlg.h>
 
 #include <algorithm>
+#include <thread>
 #include <cmath>
 #include <cstdarg>
 #include <cwctype>
@@ -41,7 +43,7 @@ namespace
     enum : int
     {
         HK_TOGGLE = 1, HK_DEPTH_UP, HK_DEPTH_DOWN, HK_POP_MORE, HK_POP_LESS,
-        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS, HK_SAVE_FRAME, HK_TEST,
+        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS, HK_SAVE_FRAME, HK_TEST, HK_AB,
     };
     enum : UINT
     {
@@ -56,6 +58,8 @@ namespace
         ID_PICK_FIRST = 900,        // + index into g.pick (up to 16)
         ID_PROF_AUTO_FIRST = 1000,  // + index into g.profMenu
         ID_PROF_DEL_FIRST = 1100,
+        ID_PROF_EXP_FIRST = 1300,   // + index into g.profMenu
+        ID_PROF_IMPORT = 1299,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
         ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED,
     };
@@ -123,6 +127,7 @@ namespace
         HWND userStopped = nullptr;     // don't auto-restart on this window until it changes
         bool active = false;
         bool showDepth = false;
+        bool abEven = false;            // A/B hotkey: an even 50/50 split instead of the dominance setting
         bool running = true;
         HANDLE published = nullptr;
         DWORD fgSince = 0;              // when the game came to the front (for the first send)
@@ -190,6 +195,34 @@ namespace
         wcsncpy_s(g.nid.szInfo, text.c_str(), _TRUNCATE);
         g.nid.dwInfoFlags = error ? NIIF_ERROR : NIIF_INFO;
         Shell_NotifyIconW(NIM_MODIFY, &g.nid);
+    }
+
+    // Tones for hotkeys that change something you can't see at a glance
+    // (notifications don't show over fullscreen games). Off the UI thread:
+    // Beep waits until it has played.
+    void Tones(int count, DWORD freq = 880)
+    {
+        std::thread([count, freq] {
+            for (int i = 0; i < count; ++i) { Beep(freq, 90); if (i + 1 < count) Sleep(70); }
+        }).detach();
+    }
+
+    // Ctrl+Alt+B: compare your dominance setting with an even split, live.
+    // One tone = your setting, two = 50/50. Not saved.
+    void ToggleDominanceAB()
+    {
+        if (g.cfg.dominantEye == 0)
+        {
+            g.abEven = false;
+            g.renderer.SetDominanceOverride(-1.0f);
+            Tones(1, 330);
+            Notify(L"A/B compare needs a dominant eye (tray menu > Dominant eye)");
+            return;
+        }
+        g.abEven = !g.abEven;
+        g.renderer.SetDominanceOverride(g.abEven ? 0.5f : -1.0f);
+        Tones(g.abEven ? 2 : 1);
+        Log("A/B: %s", g.abEven ? "even 50/50 split" : "your dominance setting");
     }
 
     void UpdateTooltip()
@@ -744,6 +777,117 @@ namespace
 
     // The settings for this game (program name), or the main ones ("" or a
     // game without its own).
+    // ---- Sharing a game's settings: export to a small file, import one ----
+
+    std::wstring DialogFolder()
+    {
+        wchar_t docs[MAX_PATH] = {};
+        if (GetEnvironmentVariableW(L"USERPROFILE", docs, MAX_PATH)) return std::wstring(docs) + L"\\Documents";
+        return {};
+    }
+
+    void ExportProfile(const std::wstring& exe)
+    {
+        const auto it = g.base.profiles.find(exe);
+        if (it == g.base.profiles.end()) return;
+        std::wstring base = exe;
+        if (base.size() > 4 && Lower(base.substr(base.size() - 4)) == L".exe") base.resize(base.size() - 4);
+        wchar_t file[MAX_PATH] = {};
+        wcsncpy_s(file, (base + L" StereoForge settings.ini").c_str(), _TRUNCATE);
+        const std::wstring folder = DialogFolder();
+        OPENFILENAMEW of{};
+        of.lStructSize = sizeof(of);
+        of.hwndOwner = g.hwnd;
+        of.lpstrFilter = L"StereoForge game settings (*.ini)\0*.ini\0All files\0*.*\0";
+        of.lpstrFile = file;
+        of.nMaxFile = MAX_PATH;
+        of.lpstrInitialDir = folder.empty() ? nullptr : folder.c_str();
+        of.lpstrDefExt = L"ini";
+        of.lpstrTitle = L"Export this game's StereoForge settings";
+        of.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (!GetSaveFileNameW(&of)) return;
+
+        std::string text = "# StereoForge settings for one game. To use them: tray menu >\n"
+                           "# Games with their own settings > Import a game's settings...\n";
+        text += "[game: " + Narrow(exe) + "]\n";
+        for (const auto& kv : it->second) text += Narrow(kv.first) + " = " + Narrow(kv.second) + "\n";
+        FILE* f = _wfopen(file, L"wb");
+        if (!f || fwrite(text.data(), 1, text.size(), f) != text.size())
+        {
+            if (f) fclose(f);
+            Notify(L"Couldn't write that file.", true);
+            return;
+        }
+        fclose(f);
+        Notify(exe + L"'s settings exported.");
+    }
+
+    void ImportProfile()
+    {
+        wchar_t file[MAX_PATH] = {};
+        const std::wstring folder = DialogFolder();
+        OPENFILENAMEW of{};
+        of.lStructSize = sizeof(of);
+        of.hwndOwner = g.hwnd;
+        of.lpstrFilter = L"StereoForge game settings (*.ini;*.txt)\0*.ini;*.txt\0All files\0*.*\0";
+        of.lpstrFile = file;
+        of.nMaxFile = MAX_PATH;
+        of.lpstrInitialDir = folder.empty() ? nullptr : folder.c_str();
+        of.lpstrTitle = L"Import a game's StereoForge settings";
+        of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (!GetOpenFileNameW(&of)) return;
+
+        // The same reader as the settings file: [game: x.exe] sections.
+        Config in;
+        if (!in.Load(file) || in.profiles.empty())
+        {
+            Notify(L"No game settings found in that file (it needs a [game: program.exe] section).", true);
+            return;
+        }
+        const auto& keys = Config::ProfileKeys();
+        int added = 0;
+        std::wstring last;
+        for (const auto& pr : in.profiles)
+        {
+            // Only real per-game settings, checked and limited like any others.
+            Config::Profile raw;
+            for (const auto& kv : pr.second)
+                if (std::find(keys.begin(), keys.end(), kv.first) != keys.end()) raw[kv.first] = kv.second;
+            if (raw.empty()) continue;
+            Config check = g.base;
+            check.ApplyProfile(raw);
+            Config::Profile p;
+            for (const auto& kv : raw) p[kv.first] = check.Get(kv.first);
+            const auto a = pr.second.find(L"auto_start");
+            p[L"auto_start"] = a != pr.second.end() ? a->second : L"true";
+
+            if (g.base.profiles.count(pr.first))
+            {
+                const std::wstring q = pr.first + L" already has its own settings.\n\nReplace them with the imported ones?";
+                if (MessageBoxW(g.hwnd, q.c_str(), L"StereoForge", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES)
+                    continue;
+            }
+            g.base.profiles[pr.first] = p;
+            last = pr.first;
+            ++added;
+        }
+        if (!added)
+        {
+            Notify(L"Nothing imported.");
+            return;
+        }
+        g.cfg.profiles = g.base.profiles;
+        if (!g.base.Save(g.cfgPath)) Log("Couldn't save the settings file");
+        StampSettings();
+        // If the game is on right now, it uses its new settings straight away.
+        if (g.active)
+        {
+            const std::wstring exe = ExeName(g.target);
+            if (!exe.empty() && g.base.profiles.count(exe)) UseSettingsFor(exe);
+        }
+        Notify(added == 1 ? L"Imported settings for " + last + L"." : L"Imported settings for " + std::to_wstring(added) + L" games.");
+    }
+
     void UseSettingsFor(const std::wstring& exe)
     {
         const Config old = g.cfg;
@@ -1119,7 +1263,6 @@ namespace
             AppendMenuW(m, MF_STRING, ID_RESHADE_CHECK, L"Check this game's game-depth (ReShade) setup...");
         }
         g.profMenu.clear();
-        if (!g.base.profiles.empty())
         {
             HMENU pm = CreatePopupMenu();
             for (const auto& pr : g.base.profiles)
@@ -1131,9 +1274,12 @@ namespace
                 const bool autoOn = a == pr.second.end() || Lower(a->second) == L"true" || a->second == L"1";
                 HMENU one = CreatePopupMenu();
                 AppendMenuW(one, MF_STRING | (autoOn ? MF_CHECKED : 0), ID_PROF_AUTO_FIRST + i, L"Start 3D on it by itself");
+                AppendMenuW(one, MF_STRING, ID_PROF_EXP_FIRST + i, L"Export to a file...");
                 AppendMenuW(one, MF_STRING, ID_PROF_DEL_FIRST + i, L"Forget its own settings");
                 AppendMenuW(pm, MF_POPUP, (UINT_PTR)one, (pr.first + (pr.first == g.profile ? L"  (in use)" : L"")).c_str());
             }
+            if (!g.profMenu.empty()) AppendMenuW(pm, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(pm, MF_STRING, ID_PROF_IMPORT, L"Import a game's settings...");
             AppendMenuW(m, MF_POPUP, (UINT_PTR)pm, L"Games with their own settings");
         }
         AppendMenuW(m, MF_STRING | (g.cfg.keyboardHook && !g.acHookOff ? MF_CHECKED : 0), ID_KBHOOK,
@@ -1316,6 +1462,10 @@ namespace
                 if (!g.base.Save(g.cfgPath)) Log("Couldn't save the settings file");
                 StampSettings();
             }
+            else if (id >= ID_PROF_EXP_FIRST && id < ID_PROF_EXP_FIRST + g.profMenu.size())
+                ExportProfile(g.profMenu[id - ID_PROF_EXP_FIRST]);
+            else if (id == ID_PROF_IMPORT)
+                ImportProfile();
             else if (id >= ID_PROF_DEL_FIRST && id < ID_PROF_DEL_FIRST + g.profMenu.size())
             {
                 const std::wstring exe = g.profMenu[id - ID_PROF_DEL_FIRST];
@@ -1367,6 +1517,7 @@ namespace
         case HK_STATS:       ToggleStats(); break;
         case HK_SAVE_FRAME:  SaveFrameNow(); break;
         case HK_TEST:        if (g.testPattern) StopTestPattern(); else StartTestPattern(); break;
+        case HK_AB:          ToggleDominanceAB(); break;
         case HK_GAME_NEAR:   g.cfg.gameDepthScale = std::max(0.001f, g.cfg.gameDepthScale / 1.25f); SaveSettings(); break;
         case HK_GAME_FAR:    g.cfg.gameDepthScale = std::min(10.0f, g.cfg.gameDepthScale * 1.25f); SaveSettings(); break;
         }
@@ -1416,6 +1567,7 @@ namespace
             { HK_STATS,      MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'I',      "Ctrl+Alt+I" },
             { HK_SAVE_FRAME, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'P',      "Ctrl+Alt+P" },
             { HK_TEST,       MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'T',      "Ctrl+Alt+T" },
+            { HK_AB,         MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'B',      "Ctrl+Alt+B" },
     };
 
     // Some games (DOOM: The Dark Ages among them) switch off other programs'
@@ -1775,6 +1927,15 @@ namespace
                     swprintf_s(d, L"AI, %ls\n         %.0f updates/s, model %.1f ms each", g.modelLabel.c_str(), depthRate, g.depth.AverageMs());
                     depthLine = d;
                 }
+                wchar_t eyesLine[120];
+                if (g.cfg.dominantEye == 0) wcscpy_s(eyesLine, L"even split, no dominant eye");
+                else
+                {
+                    const float dom = g.abEven ? 0.5f : g.cfg.dominance;
+                    swprintf_s(eyesLine, L"%ls dominant, %.0f%% of the 3D on the %ls%ls",
+                               g.cfg.dominantEye == 1 ? L"left" : L"right", dom * 100.0f,
+                               g.cfg.dominantEye == 1 ? L"right" : L"left", g.abEven ? L" (A/B: 50/50)" : L"");
+                }
                 swprintf_s(t,
                     L"Game:    %ls\n"
                     L"Program: %ls%ls\n"
@@ -1782,12 +1943,14 @@ namespace
                     L"Depth:   %ls\n"
                     L"StereoForge per frame: %.1f ms\n"
                     L"Output:  %ls\n"
-                    L"3D: depth %.2f%%, pop-out %.0f%%, close-up %.0f%%",
+                    L"3D: depth %.2f%%, pop-out %.0f%%, close-up %.0f%%\n"
+                    L"Eyes:    %ls",
                     WindowTitle(g.target).substr(0, 44).c_str(),
                     exe.c_str(), g.profile.empty() ? L" (main settings)" : L" (its own settings)",
                     g.fps, depthLine.c_str(), perRender,
                     outLine,
-                    g.cfg.strength * 100.0f, (1.0f - g.cfg.convergence) * 100.0f, g.cfg.gunPop * 100.0f);
+                    g.cfg.strength * 100.0f, (1.0f - g.cfg.convergence) * 100.0f, g.cfg.gunPop * 100.0f,
+                    eyesLine);
                 g.stats.SetText(t);
             }
             UpdateTooltip();
@@ -1917,7 +2080,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     LogInit(g.logPath);
     g_crashLog = CreateFileW(g.logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                              nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    Log("StereoForge v37 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v38 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

@@ -72,9 +72,11 @@ private:
     bool m_gameLive = false;
     float m_eyeScale = 1.0f;
     bool  m_previewShifted = false;   // both halves show the shifted eye (flat), for tuning
+    float m_domOverride = -1.0f;      // A/B hotkey: a dominance used instead of the setting (-1 = none)
 public:
     void SetPreviewShifted(bool on) { m_previewShifted = on; }
     bool PreviewShifted() const { return m_previewShifted; }
+    void SetDominanceOverride(float d) { m_domOverride = d; }
 private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     bool m_havePrevGame = false;
     ComPtr<ID3D11Texture2D> m_depthPrev;

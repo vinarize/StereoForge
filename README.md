@@ -90,6 +90,7 @@ Check with **Ctrl+Alt+D** (depth view): near things should be white, far things 
 | Ctrl+Alt+I | stats window |
 | Ctrl+Alt+P | save this frame: the 3D picture and depth map as PNGs (tray > Open the saved frames folder) |
 | Ctrl+Alt+T | 3D test pattern, no game needed |
+| Ctrl+Alt+B | A/B compare: your dominance setting vs an even 50/50 split (one tone = yours, two = 50/50; not saved) |
 | Ctrl+Alt+PgUp / PgDn | game depth: more depth up close / in the distance |
 | Ctrl+Alt+Q | quit StereoForge |
 
@@ -108,7 +109,9 @@ While 3D is on a game, tray menu > **Remember these settings for this game (game
 - Untick the same item to go back to the main settings.
 
 Tray menu > **Games with their own settings** lists them all: turn auto-start on or off for each,
-or forget one.
+export one to a small file to share or back up, or forget one. **Import a game's settings...** at the
+bottom of that menu adds settings someone else exported (it asks before replacing settings a game
+already has; values outside the allowed range are limited like any others).
 
 They're kept at the end of the settings file as `[game: program.exe]` sections, which you can edit too.
 `window_title` also accepts program names (`doomthedarkages.exe`).
@@ -148,6 +151,9 @@ It won't for games with anti-cheat.
   3D between the eyes (`dominance`: 1 = all to the other eye, 0.75 = a quarter stays with the dominant eye,
   so the other eye is cleaner; 0.8 by default). The eye carrying more of the shift gets more search steps and edge
   refinement automatically.
+- **A/B compare** (Ctrl+Alt+B): switches between your dominance setting and an even split while you
+  play. Look at a character's outline or the gun while you press it; that's where the difference shows.
+  The stats window (Ctrl+Alt+I) shows which one is on.
 - **Cleaner other eye** (tray menu > Quality / speed preset): one click sets 80% of the 3D on the other eye,
   stronger sharpening and more search steps, without changing the model.
 - The shifted eye uses depth at its full resolution, and both eyes average the game pixels each output
@@ -157,6 +163,11 @@ It won't for games with anti-cheat.
 - **Gap filling** (`gap_fill`, on by default): the gaps that open up behind objects are filled from the
   background's own texture instead of stretching the object's edge across them.
 - **Sharpen the shifted eye** (`shift_sharpen`, 40% by default): undoes the slight softness of resampling.
+  It follows how far each eye moves: with a dominant eye, the barely moved dominant eye gets much less
+  and the other eye a little more.
+- **Edge refinement**: each shifted pixel's position is found to well under a pixel on object outlines
+  (the search halves the gap 4 times, then finishes with 2 false-position steps; 2+2 on a dominant eye),
+  so silhouettes stay steady.
 - **Edge fade** (sliders, `edge_fade`): a "floating window" that fades each eye's outer edge, so
   things popping out at the sides aren't cut off by a border behind them.
 - **HUD depth** (sliders, `hud_depth`): puts the flat HUD a little in front of the screen instead of at it.
@@ -183,7 +194,9 @@ once (tray menu > **Reload settings** does the same by hand). Settings it doesn'
 - `convergence`: where the screen sits in the scene. Lower values pop more out of the screen.
 - `depth_width`: depth model input width. 518 is the model's own size. Try 392 for speed
   or 700 for finer depth (it must be a multiple of 14).
-- `temporal`: higher is steadier, lower follows fast motion better.
+- `temporal`: higher is steadier, lower follows fast motion better. AI depth smoothing is
+  motion- and colour-aware: where the depth or the picture itself changes, the new depth goes straight
+  through, so moving things don't trail.
 - `edge_sigma`: smaller makes sharper depth edges.
 - `steps`: more steps give cleaner outlines but run slower.
 - `render_scale`: 0.5 halves each eye's resolution if you need more speed.
@@ -226,6 +239,10 @@ The source is in `src\` and `shaders\` (the shaders are compiled when StereoForg
 `shaders\stereo.hlsl` must stay next to the exe). With Visual Studio (Desktop development with C++),
 run `build.bat`, or use `CMakeLists.txt`. The release exe is built with MinGW-w64 using `build_mingw.sh`.
 The ReShade add-on's source and build script are in `reshade\`.
+
+## Licence
+
+StereoForge is under the MIT licence (see `LICENSE`).
 
 ## Credits
 

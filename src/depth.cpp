@@ -459,7 +459,7 @@ void DepthEngine::Run()
             r.w = ow;
             r.h = oh;
             r.depth.resize((size_t)ow * oh);
-            PostProcess(raw, ow, oh, r.depth);
+            PostProcess(raw, ow, oh, job.data(), w, h, r.depth);
             r.gw = w;
             r.gh = h;
             r.guide = std::move(job);   // not needed again: saves copying the picture
@@ -503,9 +503,26 @@ void DepthEngine::Run()
 // scale, and its range wanders from frame to frame. Map it to 0..1 using a
 // robust range that moves slowly, then blend with the previous map, unless the
 // scene has cut, so the 3D does not pump or flicker.
-void DepthEngine::PostProcess(const float* raw, int w, int h, std::vector<float>& out)
+void DepthEngine::PostProcess(const float* raw, int w, int h, const uint8_t* guide, int gw, int gh, std::vector<float>& out)
 {
     const size_t n = (size_t)w * h;
+
+    // The picture's colour at each depth pixel (nearest sample), so smoothing
+    // can tell where the picture itself changed.
+    m_col.resize(n * 3);
+    const bool haveCol = guide && gw > 0 && gh > 0;
+    if (haveCol)
+        for (int y = 0; y < h; ++y)
+        {
+            const int gy = std::min(gh - 1, (int)(((y + 0.5f) * gh) / h));
+            for (int x = 0; x < w; ++x)
+            {
+                const int gx = std::min(gw - 1, (int)(((x + 0.5f) * gw) / w));
+                const uint8_t* p = guide + ((size_t)gy * gw + gx) * 4;
+                uint8_t* c = &m_col[((size_t)y * w + x) * 3];
+                c[0] = p[0]; c[1] = p[1]; c[2] = p[2];
+            }
+        }
     const size_t stride = 7;
 
     m_sample.clear();
@@ -559,12 +576,23 @@ void DepthEngine::PostProcess(const float* raw, int w, int h, std::vector<float>
         diff /= (double)std::max<size_t>(count, 1);
         if (diff < 0.15)
         {
+            const bool useCol = haveCol && m_prevCol.size() == m_col.size();
             // Edge-aware: where a pixel's depth really changed (the edge of
             // something moving) the new depth goes straight through, so
             // edges don't trail behind motion; small wobbles are smoothed.
             for (size_t i = 0; i < n; ++i)
             {
-                const float keep = t * std::clamp(1.0f - std::fabs(out[i] - m_prev[i]) * 4.0f, 0.0f, 1.0f);
+                float keep = t * std::clamp(1.0f - std::fabs(out[i] - m_prev[i]) * 4.0f, 0.0f, 1.0f);
+                if (useCol)
+                {
+                    // Colour-aware: where the picture changed here (something
+                    // moved) the old depth is dropped even if the model was
+                    // slow to follow, so depth doesn't trail behind motion.
+                    const uint8_t* c = &m_col[i * 3];
+                    const uint8_t* q = &m_prevCol[i * 3];
+                    const int dc = std::max({ std::abs(c[0] - q[0]), std::abs(c[1] - q[1]), std::abs(c[2] - q[2]) });
+                    keep *= std::clamp(1.0f - (float)dc * (5.0f / 255.0f), 0.0f, 1.0f);
+                }
                 out[i] = m_prev[i] * keep + out[i] * (1.0f - keep);
             }
         }
@@ -576,4 +604,5 @@ void DepthEngine::PostProcess(const float* raw, int w, int h, std::vector<float>
         }
     }
     m_prev = out;
+    if (haveCol) m_prevCol = m_col; else m_prevCol.clear();
 }

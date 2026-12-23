@@ -58,7 +58,7 @@ public:
 
 private:
     void Run();
-    void PostProcess(const float* raw, int w, int h, std::vector<float>& out);
+    void PostProcess(const float* raw, int w, int h, const uint8_t* guide, int gw, int gh, std::vector<float>& out);
 
     std::wstring m_model;
     int m_device = 0;
@@ -84,6 +84,7 @@ private:
 
     // post-processing state (worker thread only)
     std::vector<float> m_prev, m_sample;
+    std::vector<uint8_t> m_col, m_prevCol;   // the picture at depth resolution, for colour-aware smoothing
     float m_lo = 0.0f, m_hi = 1.0f;
     bool m_haveRange = false;
 };

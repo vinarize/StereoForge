@@ -256,18 +256,28 @@ float4 PSStereo(VSOut i) : SV_Target
         if (found)
         {
             // Refinement between the last miss and the hit: sub-pixel accurate
-            // edges. An eye carrying more than its half of the shift (the
-            // other eye of a dominant one) gets twice as many.
-            int refine = eyeScale > 1.01 ? 6 : 2;
-            [unroll] for (int r = 0; r < 6; r++)
+            // edges. First halve the gap (always closes in, however sharp the
+            // edge), then finish with false-position steps (exact on smooth
+            // surfaces). An eye carrying at least half the shift gets 4+2;
+            // the barely shifted dominant eye 2+2. Fixed counts per draw, so
+            // the GPU's pixel groups never wait on each other here.
+            int halve = eyeScale >= 0.99 ? 4 : 2;
+            [unroll] for (int r = 0; r < 4; r++)
             {
-                if (r < refine)
+                if (r < halve)
                 {
-                    float dm = lerp(dA, dB, fA / (fA - fB));
+                    float dm = 0.5 * (dA + dB);
                     float fm = SurfaceShift(float2(uv.x - eyeSign * dm, uv.y)) - dm;
                     if (fm >= 0.0) { dB = dm; fB = fm; }
                     else           { dA = dm; fA = fm; }
                 }
+            }
+            [unroll] for (int q = 0; q < 2; q++)
+            {
+                float dm = lerp(dA, dB, fA / (fA - fB));
+                float fm = SurfaceShift(float2(uv.x - eyeSign * dm, uv.y)) - dm;
+                if (fm >= 0.0) { dB = dm; fB = fm; }
+                else           { dA = dm; fA = fm; }
             }
             dHit = lerp(dA, dB, fA / (fA - fB));
         }
@@ -311,8 +321,12 @@ float4 PSStereo(VSOut i) : SV_Target
         }
     }
 
-    // A light sharpen against the softening of sub-pixel resampling.
-    if (sharpen > 0.0)
+    // A light sharpen against the softening of sub-pixel resampling, matched
+    // to how far this eye moves: an even split gets the set amount, the
+    // barely shifted dominant eye much less (it stays close to the game's own
+    // picture), the other eye a little more (up to 1.4x at full dominance).
+    float sharpK = eyeScale <= 1.0 ? eyeScale * eyeScale : 1.0 + 0.4 * min(eyeScale - 1.0, 1.0);
+    if (sharpen * sharpK > 0.0)
     {
         // At the output's own pixel size (what you see), not the game's.
         float sw, sh;
@@ -320,7 +334,7 @@ float4 PSStereo(VSOut i) : SV_Target
         float2 t = max(foot, float2(1.0 / sw, 1.0 / sh));
         float3 around = (Fetch(suv + float2(t.x, 0.0), foot) + Fetch(suv - float2(t.x, 0.0), foot) +
                          Fetch(suv + float2(0.0, t.y), foot) + Fetch(suv - float2(0.0, t.y), foot)) * 0.25;
-        col = max(col + (col - around) * sharpen * 0.8, 0.0);
+        col = max(col + (col - around) * sharpen * sharpK * 0.8, 0.0);
     }
     return float4(Deghost(col) * fade, 1.0);
 }

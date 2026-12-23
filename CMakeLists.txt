@@ -44,7 +44,7 @@ target_compile_definitions(StereoForge PRIVATE UNICODE _UNICODE NOMINMAX WIN32_L
 target_compile_options(StereoForge PRIVATE /W3 /EHsc /permissive- /utf-8 /MP)
 
 # ONNX Runtime is loaded at run time from the exe's folder, so it is not linked.
-target_link_libraries(StereoForge PRIVATE d3d11 dxgi d3dcompiler dcomp runtimeobject ole32 user32 shell32 dwmapi comctl32 version windowscodecs)
+target_link_libraries(StereoForge PRIVATE d3d11 dxgi d3dcompiler dcomp runtimeobject ole32 user32 shell32 dwmapi comctl32 version windowscodecs comdlg32)
 
 set_target_properties(StereoForge PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
 

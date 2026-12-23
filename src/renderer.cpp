@@ -206,7 +206,7 @@ bool Renderer::LoadShaders(const std::wstring& file)
         return false;
     }
     m_vs = nvs; m_psDown = nd; m_psUp = nu; m_psStereo = ns; m_psGame = ng; m_psCopySbs = nc;
-    Log("Shaders loaded");
+    Log("Shaders loaded (edge refinement: 4 halvings + 2 false-position; 2+2 on a dominant eye)");
     return true;
 }
 
@@ -582,8 +582,9 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         // takes all of the 3D shift (the same depth in total).
         const bool leftView = sign > 0.0f;
         // `dominance` is the other eye's share of the total shift: 1 = all of it, 0.5 = even.
+        const float dom = m_domOverride >= 0.0f ? m_domOverride : cfg.dominance;
         m_eyeScale = cfg.dominantEye == 0 ? 1.0f
-                   : ((cfg.dominantEye == 1) == leftView ? 2.0f * (1.0f - cfg.dominance) : 2.0f * cfg.dominance);
+                   : ((cfg.dominantEye == 1) == leftView ? 2.0f * (1.0f - dom) : 2.0f * dom);
         SetParams(m_lowW ? 1.0f / m_lowW : 0, m_lowH ? 1.0f / m_lowH : 0, 0, 0, sign, cfg, showDepth);
         ID3D11ShaderResourceView* srvs[2] = { m_srcSrgb.Get(), m_depthFullSrv.Get() };
         Draw(m_outRtv.Get(), (float)(eye * eyeW), 0, (float)eyeW, (float)eyeH, m_psStereo.Get(), srvs, 2);
