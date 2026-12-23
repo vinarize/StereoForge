@@ -454,8 +454,13 @@ float4 PSStereo(VSOut i) : SV_Target
         float range = max(nNear - nFar, 1e-6);
         float f = saturate((nHit - nFar) / range);         // 0 = background, 1 = object
         float gapPx = s * range * dw;                      // how wide a gap this edge opens
-        // Only real gaps (a few pixels or more), only on the steep "wall" between the two depths.
-        float w = smoothstep(4.0, 8.0, gapPx) * smoothstep(0.08, 0.2, f) * (1.0 - smoothstep(0.8, 0.92, f)) * gapFill;
+        // Only real gaps (a few pixels or more), only on the side of an object
+        // where this eye can see behind it (the other side is covered, never
+        // a gap: filling there drew lines inside faces), and only on the lower
+        // part of the "wall" between the two depths: higher up it is usually
+        // real, softly-edged content such as an ear, which was being erased.
+        float side = (dir == -eyeSign) ? 1.0 : 0.0;
+        float w = smoothstep(4.0, 8.0, gapPx) * smoothstep(0.05, 0.12, f) * (1.0 - smoothstep(0.55, 0.7, f)) * gapFill * side;
         if (w > 0.0)
         {
             // Where the background starts, then mirrored into it by how far into the gap this pixel is.
