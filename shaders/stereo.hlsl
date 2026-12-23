@@ -296,6 +296,8 @@ float4 PSStereo(VSOut i) : SV_Target
     // object's edge colours across the gap (a smear). Instead the gap takes
     // background from just beyond the edge, mirrored, so it continues the
     // background's own texture.
+    float2 cpos = suv;    // where this pixel's colour came from (moves into the background when a gap is filled)
+    float  filled = 0.0;  // how much of the colour is gap fill
     if (gapFill > 0.0)
     {
         float dw, dh;
@@ -316,7 +318,11 @@ float4 PSStereo(VSOut i) : SV_Target
                 float2 p = suv + float2(dir * (e + f * gapW), 0.0);
                 float np = depthTex.SampleLevel(linClamp, p, 0);
                 if (np < nBg + jump * 0.3)
+                {
                     col = lerp(col, Fetch(p, foot), gapFill);
+                    cpos = p;
+                    filled = gapFill;
+                }
             }
         }
     }
@@ -326,15 +332,24 @@ float4 PSStereo(VSOut i) : SV_Target
     // barely shifted dominant eye much less (it stays close to the game's own
     // picture), the other eye a little more (up to 1.4x at full dominance).
     float sharpK = eyeScale <= 1.0 ? eyeScale * eyeScale : 1.0 + 0.4 * min(eyeScale - 1.0, 1.0);
+    // Not on gap fill: it's rebuilt background, and sharpening it against the
+    // object's bright edge next to it would push it to black (a dark outline).
+    sharpK *= 1.0 - filled;
     if (sharpen * sharpK > 0.0)
     {
         // At the output's own pixel size (what you see), not the game's.
         float sw, sh;
         srcColor.GetDimensions(sw, sh);
         float2 t = max(foot, float2(1.0 / sw, 1.0 / sh));
-        float3 around = (Fetch(suv + float2(t.x, 0.0), foot) + Fetch(suv - float2(t.x, 0.0), foot) +
-                         Fetch(suv + float2(0.0, t.y), foot) + Fetch(suv - float2(0.0, t.y), foot)) * 0.25;
-        col = max(col + (col - around) * sharpen * sharpK * 0.8, 0.0);
+        // Around the spot the colour came from (cpos), not the search's landing point.
+        float3 c1 = Fetch(cpos + float2(t.x, 0.0), foot), c2 = Fetch(cpos - float2(t.x, 0.0), foot);
+        float3 c3 = Fetch(cpos + float2(0.0, t.y), foot), c4 = Fetch(cpos - float2(0.0, t.y), foot);
+        float3 around = (c1 + c2 + c3 + c4) * 0.25;
+        // Never darker than half the darkest of it and its neighbours: a dark
+        // pixel beside a bright edge can't be driven to black (in linear light
+        // an unsharp mask overshoots far more on the dark side).
+        float3 floorC = 0.5 * min(col, min(min(c1, c2), min(c3, c4)));
+        col = max(col + (col - around) * sharpen * sharpK * 0.8, floorC);
     }
     return float4(Deghost(col) * fade, 1.0);
 }
