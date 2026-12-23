@@ -69,7 +69,7 @@ private:
     std::wstring m_adapterName;
 
     ComPtr<ID3D11VertexShader> m_vs;
-    ComPtr<ID3D11PixelShader>  m_psDown, m_psUp, m_psStereo, m_psGame, m_psCopySbs, m_psGrow, m_psMotion, m_psWarp;
+    ComPtr<ID3D11PixelShader>  m_psDown, m_psUp, m_psStereo, m_psGame, m_psCopySbs, m_psGrow, m_psMotion, m_psWarp, m_psSmoothV;
     bool m_gameLive = false;
     float m_eyeScale = 1.0f;
     bool  m_previewShifted = false;   // both halves show the shifted eye (flat), for tuning
@@ -126,6 +126,9 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     ComPtr<ID3D11RenderTargetView>   m_depthFullRtv, m_outRtv;
     ComPtr<ID3D11ShaderResourceView> m_outSrv;
     ComPtr<ID3D11ShaderResourceView> m_depthFullSrv;
+    ComPtr<ID3D11Texture2D>          m_depthTmp;
+    ComPtr<ID3D11RenderTargetView>   m_depthTmpRtv;
+    ComPtr<ID3D11ShaderResourceView> m_depthTmpSrv;
     ComPtr<ID3D11Texture2D>          m_depthGrow;
     ComPtr<ID3D11RenderTargetView>   m_depthGrowRtv;
     ComPtr<ID3D11ShaderResourceView> m_depthGrowSrv;

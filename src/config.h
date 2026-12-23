@@ -82,6 +82,7 @@ struct Config
     float dominance = 0.8f;    // with a dominant eye: the other eye's share of the 3D shift (1 = all, 0.5 = even)
     float gapFill = 1.0f;      // 0..1: gaps behind objects filled from the background instead of smeared
     float shiftSharpen = 0.4f;   // 0..1: light sharpening of the shifted eye(s)
+    float edgeSmooth = 1.5f;     // AI depth: smoothed up and down by this many depth-model rows (steadier outlines)
     float edgeGrow = 1.4f;       // AI depth: near edges grown by this many depth-model pixels, so an object's outline moves with it
 
     // Built-in output: how many refreshes ahead the eye tracking predicts.

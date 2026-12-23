@@ -45,7 +45,8 @@ namespace
         float gapFill;
         float sharpen;
         float edgeGrow;
-        float pad[3];
+        float edgeSmooth;
+        float pad[2];
     };
     static_assert(sizeof(Params) == 256, "Params must match the shader's cbuffer");
 
@@ -190,16 +191,16 @@ bool Renderer::LoadShaders(const std::wstring& file)
         return true;
     };
 
-    ComPtr<ID3DBlob> vs, down, up, stereo, game, sbs, grow, motion, warp;
+    ComPtr<ID3DBlob> vs, down, up, stereo, game, sbs, grow, motion, warp, vsmooth;
     if (!compile("VSFull", "vs_5_0", vs) || !compile("PSDownscale", "ps_5_0", down) ||
         !compile("PSUpsample", "ps_5_0", up) || !compile("PSStereo", "ps_5_0", stereo) ||
         !compile("PSGameDepth", "ps_5_0", game) || !compile("PSCopySBS", "ps_5_0", sbs) ||
         !compile("PSGrowDepth", "ps_5_0", grow) || !compile("PSMotion", "ps_5_0", motion) ||
-        !compile("PSWarpDepth", "ps_5_0", warp))
+        !compile("PSWarpDepth", "ps_5_0", warp) || !compile("PSSmoothDepthV", "ps_5_0", vsmooth))
         return false;
 
     ComPtr<ID3D11VertexShader> nvs;
-    ComPtr<ID3D11PixelShader> nd, nu, ns, ng, nc, ngr, nm, nw;
+    ComPtr<ID3D11PixelShader> nd, nu, ns, ng, nc, ngr, nm, nw, nv;
     if (FAILED(m_dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, nvs.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(down->GetBufferPointer(), down->GetBufferSize(), nullptr, nd.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(up->GetBufferPointer(), up->GetBufferSize(), nullptr, nu.GetAddressOf())) ||
@@ -208,12 +209,13 @@ bool Renderer::LoadShaders(const std::wstring& file)
         FAILED(m_dev->CreatePixelShader(sbs->GetBufferPointer(), sbs->GetBufferSize(), nullptr, nc.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(grow->GetBufferPointer(), grow->GetBufferSize(), nullptr, ngr.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(motion->GetBufferPointer(), motion->GetBufferSize(), nullptr, nm.GetAddressOf())) ||
-        FAILED(m_dev->CreatePixelShader(warp->GetBufferPointer(), warp->GetBufferSize(), nullptr, nw.GetAddressOf())))
+        FAILED(m_dev->CreatePixelShader(warp->GetBufferPointer(), warp->GetBufferSize(), nullptr, nw.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(vsmooth->GetBufferPointer(), vsmooth->GetBufferSize(), nullptr, nv.GetAddressOf())))
     {
         m_shaderError = "creating shaders failed";
         return false;
     }
-    m_vs = nvs; m_psDown = nd; m_psUp = nu; m_psStereo = ns; m_psGame = ng; m_psCopySbs = nc; m_psGrow = ngr; m_psMotion = nm; m_psWarp = nw;
+    m_vs = nvs; m_psDown = nd; m_psUp = nu; m_psStereo = ns; m_psGame = ng; m_psCopySbs = nc; m_psGrow = ngr; m_psMotion = nm; m_psWarp = nw; m_psSmoothV = nv;
     Log("Shaders loaded (edge refinement: 4 halvings + 2 false-position; 2+2 on a dominant eye)");
     return true;
 }
@@ -228,6 +230,7 @@ void Renderer::ReleaseFrameResources()
     m_lowW = m_lowH = m_guideW = m_guideH = 0; m_haveDepth = false;
     m_depthFull.Reset(); m_out.Reset(); m_outSrv.Reset(); m_depthFullRtv.Reset(); m_outRtv.Reset(); m_depthFullSrv.Reset();
     m_depthGrow.Reset(); m_depthGrowRtv.Reset(); m_depthGrowSrv.Reset();
+    m_depthTmp.Reset(); m_depthTmpRtv.Reset(); m_depthTmpSrv.Reset();
     m_depthPrev.Reset(); m_depthPrevSrv.Reset(); m_havePrevGame = false;
     m_eyeW = m_eyeH = m_fullW = m_fullH = 0; m_sharedHandle = nullptr;
 }
@@ -281,6 +284,7 @@ bool Renderer::EnsureOutput(UINT eyeW, UINT eyeH)
     if (m_out && eyeW == m_eyeW && eyeH == m_eyeH) return true;
     m_out.Reset(); m_outRtv.Reset(); m_outSrv.Reset(); m_depthFull.Reset(); m_depthFullRtv.Reset(); m_depthFullSrv.Reset();
     m_depthGrow.Reset(); m_depthGrowRtv.Reset(); m_depthGrowSrv.Reset();
+    m_depthTmp.Reset(); m_depthTmpRtv.Reset(); m_depthTmpSrv.Reset();
     m_sharedHandle = nullptr;
 
     // Both eyes side by side, sRGB-typed (Katanga receivers read that as left eye first).
@@ -318,6 +322,15 @@ bool Renderer::EnsureOutput(UINT eyeW, UINT eyeH)
         return false;
     }
     // The AI depth with its near edges grown (edge_grow); optional, the plain one is used without it.
+    m_depthTmp.Reset(); m_depthTmpRtv.Reset(); m_depthTmpSrv.Reset();
+    if (FAILED(MakeTexture(m_dev.Get(), m_fullW, m_fullH, DXGI_FORMAT_R16_FLOAT,
+                           D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, 0,
+                           m_depthTmp.GetAddressOf())) ||
+        FAILED(m_dev->CreateRenderTargetView(m_depthTmp.Get(), nullptr, m_depthTmpRtv.GetAddressOf())) ||
+        FAILED(m_dev->CreateShaderResourceView(m_depthTmp.Get(), nullptr, m_depthTmpSrv.GetAddressOf())))
+    {
+        m_depthTmp.Reset(); m_depthTmpRtv.Reset(); m_depthTmpSrv.Reset();
+    }
     m_depthGrow.Reset(); m_depthGrowRtv.Reset(); m_depthGrowSrv.Reset();
     if (FAILED(MakeTexture(m_dev.Get(), m_fullW, m_fullH, DXGI_FORMAT_R16_FLOAT,
                            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, 0,
@@ -440,6 +453,7 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     // In the depth model's pixels: a 518-wide model needs about twice the
     // growth (in output pixels) of a 1024-wide one, its edges being that much coarser.
     p.edgeGrow = m_guideW > 0 ? std::min(8.0f, std::round(cfg.edgeGrow * (float)m_fullW / (float)m_guideW)) : 0.0f;
+    p.edgeSmooth = m_guideH > 0 ? std::min(8.0f, cfg.edgeSmooth * (float)m_fullH / (float)m_guideH) : 0.0f;
     {
         const auto rects = cfg.FlatRectList();
         p.rectCount = (int)std::min<size_t>(rects.size(), 8);
@@ -652,11 +666,21 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     // edges sit a pixel or two inside the picture's (and are soft), so an
     // object's outermost pixels counted as background and stayed behind when
     // it shifted: a thin copy of its outline on the far side of the gap.
+    // Before that, smooth it up and down a little (edge_smooth): the model's
+    // coarse rows leave small row-to-row wobbles in outlines, which the
+    // shifted eye shows as jagged, scalloped edges.
     ID3D11ShaderResourceView* stereoDepth = m_depthFullSrv.Get();
-    if (m_haveDepth && !m_gameLive && cfg.edgeGrow > 0.0f && m_psGrow && m_depthGrowRtv)
+    if (m_haveDepth && !m_gameLive && cfg.edgeSmooth > 0.0f && m_psSmoothV && m_depthTmpRtv)
     {
         SetParams(0, 0, 0, 0, 0, cfg, showDepth);
         ID3D11ShaderResourceView* srvs[2] = { nullptr, m_depthFullSrv.Get() };
+        Draw(m_depthTmpRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psSmoothV.Get(), srvs, 2);
+        stereoDepth = m_depthTmpSrv.Get();
+    }
+    if (m_haveDepth && !m_gameLive && cfg.edgeGrow > 0.0f && m_psGrow && m_depthGrowRtv)
+    {
+        SetParams(0, 0, 0, 0, 0, cfg, showDepth);
+        ID3D11ShaderResourceView* srvs[2] = { nullptr, stereoDepth };
         Draw(m_depthGrowRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psGrow.Get(), srvs, 2);
         stereoDepth = m_depthGrowSrv.Get();
     }

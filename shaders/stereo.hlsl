@@ -31,6 +31,7 @@ cbuffer Params : register(b0)
     float  gapFill;      // 0..1: fill the gaps behind objects from the background side instead of smearing the edge
     float  sharpen;      // 0..1: sharpen the shifted eye(s), against the slight blur of resampling
     float  edgeGrow;     // AI depth: pixels to grow near edges by, sideways (0..8)
+    float  edgeSmooth;   // AI depth: up-and-down smoothing (Gaussian sigma, pixels)
 };
 
 // Fades the outer edge of each eye's view (the left edge of the left eye's,
@@ -228,6 +229,28 @@ float PSWarpDepth(VSOut i) : SV_Target
             if (cost < bestCost) { bestCost = cost; best = o; }
         }
     return depthTex.SampleLevel(linClamp, uv + best, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Pass 2a (AI depth): smooth up and down. The depth model has only a few
+// hundred rows; stretched to the screen, outlines wobble a little from row to
+// row, and the shifted eye turns that into jagged, scalloped edges. Vertical
+// only: sideways is the direction of the shift, where edges must stay sharp.
+float PSSmoothDepthV(VSOut i) : SV_Target
+{
+    float w, h;
+    depthTex.GetDimensions(w, h);
+    int2 p = int2(i.pos.xy);
+    float sig = max(edgeSmooth, 0.5);
+    int r = min((int)ceil(3.0 * sig), 24);
+    float acc = 0.0, ws = 0.0;
+    [loop] for (int k = -r; k <= r; k++)
+    {
+        float wt = exp(-0.5 * k * k / (sig * sig));
+        acc += wt * depthTex.Load(int3(p.x, clamp(p.y + k, 0, (int)h - 1), 0));
+        ws += wt;
+    }
+    return acc / ws;
 }
 
 // ---------------------------------------------------------------------------

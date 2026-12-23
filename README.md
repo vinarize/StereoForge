@@ -166,6 +166,9 @@ It won't for games with anti-cheat.
   It follows how far each eye moves: with a dominant eye, the barely moved dominant eye gets much less
   and the other eye a little more.
   It skips the filled-in gaps behind objects, so their edges never get dark outlines.
+- **Edge smooth** (`edge_smooth`, 1.5 by default, 0 to 4): the depth model has only a few hundred rows, so
+  outlines wobble slightly from row to row, which the shifted eye shows as jagged, scalloped edges (long
+  hair is where you'd notice). This smooths the depth up and down a little, never sideways.
 - **Edge grow** (`edge_grow`, 1.4 by default, 0 to 4): AI depth's edges sit a few pixels inside the picture's,
   so an object's outermost pixels would be left behind as a thin copy of its outline beside the gap.
   Growing near edges sideways makes the outline move with the object. It's measured in the depth model's
