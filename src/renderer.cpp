@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "metric.h"
 #include "config.h"
 #include "depth.h"
 
@@ -442,13 +443,43 @@ bool Renderer::EnsureLow(int w, int h, int gw, int gh)
     return true;
 }
 
-void Renderer::UploadDepth(const DepthResult& r)
+void Renderer::UploadDepth(const DepthResult& r, const Config& cfg)
 {
+    // Real-world depth: re-map the depth so its shift is the scene's true
+    // depth (times roundness), rolled off softly into the strength slider's
+    // range. The shader then works as always.
+    const float* src = r.depth.data();
+    m_realGain = 0.0f;
+    if (cfg.realDepth && m_metric && m_metric->Have() && cfg.strength > 0.0f && cfg.outputWidthMm > 0.0f)
+    {
+        const float conv = std::clamp(cfg.convergence, 0.02f, 0.98f);
+        const float rangeMm = 2.0f * cfg.strength * cfg.outputWidthMm;   // both eyes' shift across the whole 0..1 depth range
+        const float gain = cfg.roundness * cfg.ipdMm / (rangeMm * (conv + m_metric->R()));
+        m_realGain = gain;
+        // A table (the depth is 0..1): fast, and the same curve for every pixel.
+        float lut[1025];
+        const float invCurve = cfg.depthCurve != 1.0f ? 1.0f / cfg.depthCurve : 1.0f;
+        for (int i = 0; i <= 1024; ++i)
+        {
+            float d = i / 1024.0f;
+            if (invCurve != 1.0f) d = std::pow(d, invCurve);   // back to the model's own (linear) depth
+            lut[i] = RealDepthMap(d, gain, conv);
+        }
+        m_remap.resize(r.depth.size());
+        for (size_t i = 0; i < r.depth.size(); ++i)
+        {
+            const float x = std::clamp(r.depth[i], 0.0f, 1.0f) * 1024.0f;
+            const int k = std::min(1023, (int)x);
+            const float f = x - (float)k;
+            m_remap[i] = lut[k] + (lut[k + 1] - lut[k]) * f;
+        }
+        src = m_remap.data();
+    }
     D3D11_MAPPED_SUBRESOURCE ms{};
     if (SUCCEEDED(m_ctx->Map(m_depthLow.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)))
     {
         for (int y = 0; y < r.h; ++y)
-            memcpy((uint8_t*)ms.pData + (size_t)y * ms.RowPitch, &r.depth[(size_t)y * r.w], (size_t)r.w * sizeof(float));
+            memcpy((uint8_t*)ms.pData + (size_t)y * ms.RowPitch, &src[(size_t)y * r.w], (size_t)r.w * sizeof(float));
         m_ctx->Unmap(m_depthLow.Get(), 0);
     }
     if (SUCCEEDED(m_ctx->Map(m_guide.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)))
@@ -609,7 +640,9 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
             const HRESULT hr = m_ctx->Map(m_staging[m_pendingSlot].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &ms);
             if (SUCCEEDED(hr))
             {
-                depth.Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_pendingSrc);
+                const bool cal = m_metric && cfg.realDepth && m_metric->Due();
+                depth.Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_pendingSrc, cal);
+                if (cal) m_metric->Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_pendingSrc);
                 m_ctx->Unmap(m_staging[m_pendingSlot].Get(), 0);
                 m_pendingSlot = -1;
             }
@@ -648,7 +681,9 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
             if (hr == DXGI_ERROR_WAS_STILL_DRAWING) continue;
             if (SUCCEEDED(hr))
             {
-                depth.Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_slotSrc[s]);
+                const bool cal = m_metric && cfg.realDepth && m_metric->Due();
+                depth.Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_slotSrc[s], cal);
+                if (cal) m_metric->Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_slotSrc[s]);
                 m_ctx->Unmap(m_staging[s].Get(), 0);
             }
             for (int k = age; k < kRing; ++k)   // this one and anything older are done with
@@ -670,9 +705,10 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     DepthResult r;
     if (!m_gameLive && depth.Take(r) && r.w > 0 && r.h > 0 && r.gw > 0 && r.gh > 0)
     {
+        if (m_metric) m_metric->MainResult(r);
         if (EnsureLow(r.w, r.h, r.gw, r.gh))
         {
-            UploadDepth(r);
+            UploadDepth(r, cfg);
             m_haveDepth = true;
 
         }

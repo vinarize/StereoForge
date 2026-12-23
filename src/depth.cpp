@@ -66,7 +66,7 @@ namespace
     }
 }
 
-bool DepthEngine::Start(const std::wstring& modelPath, int dmlDeviceIndex, DepthNorm norm, DepthOutput output)
+bool DepthEngine::Start(const std::wstring& modelPath, int dmlDeviceIndex, DepthNorm norm, DepthOutput output, bool rawOut)
 {
     Stop();
     if (GetFileAttributesW(modelPath.c_str()) == INVALID_FILE_ATTRIBUTES)
@@ -78,6 +78,7 @@ bool DepthEngine::Start(const std::wstring& modelPath, int dmlDeviceIndex, Depth
     m_model = modelPath;
     m_device = dmlDeviceIndex;
     m_norm = norm;
+    m_rawOut = rawOut;
     m_output = output;
     m_fixedW = 0;
     m_fixedH = 0;
@@ -106,7 +107,7 @@ void DepthEngine::Stop()
     m_hasResult = false;
 }
 
-bool DepthEngine::Submit(const uint8_t* rgba, size_t pitch, int w, int h, int64_t tag)
+bool DepthEngine::Submit(const uint8_t* rgba, size_t pitch, int w, int h, int64_t tag, bool keepRaw)
 {
     if (!m_ready || w <= 0 || h <= 0) return false;
     {
@@ -117,6 +118,7 @@ bool DepthEngine::Submit(const uint8_t* rgba, size_t pitch, int w, int h, int64_
         m_jw = w;
         m_jh = h;
         m_jtag = tag;
+        m_jkeep = keepRaw;
         m_hasJob = true;   // replaces a queued job that hasn't started yet
         m_jobWarm = false;
         m_busy = true;
@@ -135,6 +137,7 @@ void DepthEngine::Prewarm(int w, int h)
         m_jw = w;
         m_jh = h;
         m_jtag = -1;
+        m_jkeep = false;
         m_hasJob = true;
         m_jobWarm = true;
         m_busy = true;
@@ -321,7 +324,7 @@ void DepthEngine::Run()
         {
             int w = 0, h = 0;
             int64_t tag = -1;
-            bool warm = false;
+            bool warm = false, keep = false;
             {
                 std::unique_lock<std::mutex> lk(m_mu);
                 m_cv.wait(lk, [&] { return m_quit.load() || m_hasJob; });
@@ -330,6 +333,7 @@ void DepthEngine::Run()
                 w = m_jw;
                 h = m_jh;
                 tag = m_jtag;
+                keep = m_jkeep;
                 warm = m_jobWarm;
                 m_jobWarm = false;
                 m_hasJob = false;
@@ -462,8 +466,17 @@ void DepthEngine::Run()
             DepthResult r;
             r.w = ow;
             r.h = oh;
-            r.depth.resize((size_t)ow * oh);
-            PostProcess(raw, ow, oh, job.data(), w, h, r.depth);
+            if (m_rawOut)
+                r.depth.assign(raw, raw + (size_t)ow * oh);
+            else
+            {
+                r.depth.resize((size_t)ow * oh);
+                PostProcess(raw, ow, oh, job.data(), w, h, r.depth);
+                if (keep) r.raw.assign(raw, raw + (size_t)ow * oh);
+                r.lo = m_lo;
+                r.hi = m_hi;
+                r.cut = m_lastCut;
+            }
             r.gw = w;
             r.gh = h;
             r.guide = std::move(job);   // not needed again: saves copying the picture
@@ -541,6 +554,7 @@ void DepthEngine::PostProcess(const float* raw, int w, int h, const uint8_t* gui
     const float p98 = pct(0.98f);
 
     const bool fresh = m_reset.exchange(false) || !m_haveRange || m_prev.size() != n;
+    m_lastCut = fresh;
     if (fresh) { m_lo = p02; m_hi = p98; m_haveRange = true; }
     else
     {
@@ -605,6 +619,7 @@ void DepthEngine::PostProcess(const float* raw, int w, int h, const uint8_t* gui
         {
             m_lo = p02;   // scene cut: start afresh
             m_hi = p98;
+            m_lastCut = true;
             normalise();
         }
     }

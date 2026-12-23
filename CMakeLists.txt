@@ -37,6 +37,7 @@ add_executable(StereoForge WIN32
     src/sliders.cpp
     src/stats.cpp
     src/download.cpp
+    src/metric.cpp
     src/app.rc       # the icon
 )
 

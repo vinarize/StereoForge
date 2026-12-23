@@ -183,6 +183,19 @@ It won't for games with anti-cheat.
   moved, following the camera's motion) and shows that real background in those gaps instead of
   stretching the edge. Where nothing was ever seen (someone standing still), the edge is still stretched.
   Softly-edged things like ears and hair fringes are kept. Not used with the game's own depth.
+- **Real-world depth** (tray menu > Real-world depth, `real_depth`, off by default; AI depth only): the
+  fast depth models only know "nearer or farther", so every scene gets the same amount of depth, and a
+  close-up face ends up as deep as a whole landscape. With this on, a metric depth model (Depth Anything 3
+  Metric Large, about 730 MB, downloaded from the tray menu and checked by SHA-256) looks at the picture
+  every 1.5 seconds (`real_depth_every`) and at every scene cut, and measures how deep the scene really is.
+  The depth is then shaped like the real scene, scaled down: `roundness` (slider, default 35%) is how much
+  of true-to-life depth you get, where 100% is a scaled copy of the real scene with your eye spacing
+  (`ipd_mm`, default 63). The strength slider becomes the most depth allowed: what would go past it is
+  rolled off smoothly, the far end landing exactly on the limit. Convergence still picks what's at the
+  screen. This shape doesn't depend on how far you sit (leaning in or back scales the scene and its depth
+  together), so no head tracking is needed. Each calibration costs the graphics card a few tens of
+  milliseconds; the stats window shows when it last fitted and how well. The screen's width comes from
+  Windows (`screen_width_mm` to set it yourself).
 - **Gap filling** (tray menu > Fill gaps behind objects, `gap_fill`, off by default): the gaps that open up
   behind objects are filled from the background's own texture instead of stretching the object's edge
   across them. It can help on big gaps over plain, even backgrounds, but where the depth model's edges are
@@ -273,6 +286,9 @@ once (tray menu > **Reload settings** does the same by hand). Settings it doesn'
   its own SDK uses). A future Leia update could change them; the log records the runtime's
   version, and **3D output > Stereo Loom** is the fallback if that happens.
 - The 3D image trails the game by roughly one frame, and depth trails by a frame or two more.
+- Real-world depth trusts the metric model, which is often 10 to 20% off (more on stylised game
+  graphics, and video doesn't say what lens it was filmed with). It's smoothed over time, and
+  `roundness` is the manual trim. A scene the metric model clearly misreads is skipped (logged).
 
 ## Building it yourself (optional)
 
@@ -289,7 +305,7 @@ StereoForge is under the MIT licence (see `LICENSE`).
 
 StereoForge doesn't include any models; `get_files.bat` downloads them. Their licences differ:
 
-- Depth Anything 3 (Large, Base, Small) and Depth Anything V2 Small: Apache 2.0.
+- Depth Anything 3 (Large, Base, Small, Metric Large) and Depth Anything V2 Small: Apache 2.0.
 - Depth Anything V2 Base and Large: CC BY-NC 4.0, non-commercial use only.
 - YOLO26 depth (made by `export_models.bat`): Ultralytics, AGPL-3.0.
 - ZipDepth (University of Bologna, ECCV 2026; included in the release zip, or made by `get_files.bat`): MIT.

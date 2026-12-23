@@ -2,6 +2,8 @@
 // depth along colour edges, and draws both eyes with occlusion-correct parallax
 // into a shared side-by-side texture for Stereo Loom.
 #pragma once
+class MetricCalibrator;
+#include <vector>
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -62,7 +64,7 @@ private:
     bool EnsureOutput(UINT eyeW, UINT eyeH);
     bool EnsureSmall(int w, int h);
     bool EnsureLow(int w, int h, int gw, int gh);
-    void UploadDepth(const DepthResult& r);
+    void UploadDepth(const DepthResult& r, const Config& cfg);
     void SetParams(float lowTexelX, float lowTexelY, float guideTexelX, float guideTexelY,
                    float eyeSign, const Config& cfg, bool showDepth);
     void Draw(ID3D11RenderTargetView* rtv, float x, float y, float w, float h,
@@ -81,6 +83,9 @@ private:
     float m_domOverride = -1.0f;      // A/B hotkey: a dominance used instead of the setting (-1 = none)
 public:
     void SetPreviewShifted(bool on) { m_previewShifted = on; }
+    // Real-world depth: the metric calibration (null: none).
+    void SetMetric(class MetricCalibrator* m) { m_metric = m; }
+    float RealDepthGain() const { return m_realGain; }   // last gain used (0: not in use)
     bool PreviewShifted() const { return m_previewShifted; }
     void SetDominanceOverride(float d) { m_domOverride = d; }
     bool MotionCompActive() const { return m_mcActive; }
@@ -153,4 +158,7 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     ComPtr<ID3D11ShaderResourceView> m_depthGrowSrv;
     UINT m_eyeW = 0, m_eyeH = 0, m_fullW = 0, m_fullH = 0;
     HANDLE m_sharedHandle = nullptr;
+    class MetricCalibrator* m_metric = nullptr;
+    std::vector<float> m_remap;
+    float m_realGain = 0.0f;
 };

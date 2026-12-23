@@ -42,7 +42,7 @@ void StatsWindow::Create(HINSTANCE inst)
 
     const UINT dpi = GetDpiForSystem();
     auto S = [dpi](int v) { return MulDiv(v, (int)dpi, 96); };
-    RECT r{ 0, 0, S(430), S(196) };
+    RECT r{ 0, 0, S(430), S(240) };
     AdjustWindowRectEx(&r, WS_CAPTION | WS_SYSMENU, FALSE, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE);
     m_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, wc.lpszClassName, L"StereoForge stats",
                              WS_CAPTION | WS_SYSMENU, 0, 0, r.right - r.left, r.bottom - r.top,
@@ -55,7 +55,7 @@ void StatsWindow::Create(HINSTANCE inst)
     m_font = CreateFontIndirectW(&lf);
     if (!m_font) m_font = (HFONT)GetStockObject(ANSI_FIXED_FONT);
     m_text = CreateWindowExW(0, L"STATIC", L"Waiting for 3D...", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
-                             S(10), S(8), S(412), S(182), m_hwnd, nullptr, inst, nullptr);
+                             S(10), S(8), S(412), S(226), m_hwnd, nullptr, inst, nullptr);
     SendMessageW(m_text, WM_SETFONT, (WPARAM)m_font, FALSE);
 }
 

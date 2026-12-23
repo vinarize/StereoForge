@@ -9,11 +9,12 @@
 namespace
 {
     // Each slider runs 0..1000 and maps to a setting.
-    enum { kDepth, kPop, kGun, kSpread, kShimmer, kSmooth, kFlat, kScale, kRate, kSteps, kHud, kEdge, kGhost, kDom, kGap, kSharp, kCount };
+    enum { kDepth, kPop, kGun, kSpread, kShimmer, kSmooth, kFlat, kScale, kRate, kSteps, kHud, kEdge, kGhost, kDom, kGap, kSharp, kRound, kCount };
     const wchar_t* kNames[kCount] = { L"3D depth", L"Pop-out", L"Close-up pop-out (gun, near objects)", L"Game depth: near / far", L"Game depth: shimmer smoothing", L"AI depth smoothing", L"AI depth: keep the bottom flat (subtitles)",
                                      L"Speed: eye resolution (set when you let go)", L"Speed: AI depth updates a second", L"Quality: search steps (cleaner outlines)",
                                      L"HUD depth (in front of the screen)", L"Edge fade (floating window)", L"Ghosting reduction",
-                                     L"Dominant eye: the other eye's share of the 3D", L"Gap filling behind objects", L"Sharpen the shifted eye" };
+                                     L"Dominant eye: the other eye's share of the 3D", L"Gap filling behind objects", L"Sharpen the shifted eye",
+                                     L"Real-world depth: roundness (1 = true to life)" };
     const int kResetId = 900;
     const int kRange = 1000;
 
@@ -70,6 +71,9 @@ namespace
     // Dominance: 0.5 (even) .. 1 (all to the other eye).
     float DomFrom(int p) { return 0.5f + 0.5f * p / kRange; }
     int DomTo(float v) { return (int)std::lround((v - 0.5f) / 0.5f * kRange); }
+    // Roundness: 0.05 .. 1.
+    float RoundFrom(int p) { return 0.05f + 0.95f * p / kRange; }
+    int RoundTo(float v) { return (int)std::lround((v - 0.05f) / 0.95f * kRange); }
 }
 
 void SliderPanel::Show(HINSTANCE inst, Config* cfg, std::function<void(bool)> onChange)
@@ -143,7 +147,7 @@ void SliderPanel::Refresh()
                               SpreadTo(m_cfg->gameDepthScale), ShimTo(m_cfg->gameDepthSmoothing), SmoothTo(m_cfg->temporal), FlatTo(m_cfg->flatBottom),
                               ScaleTo(m_cfg->renderScale), RateTo(m_cfg->depthMaxRate), StepsTo(m_cfg->steps),
                               HudTo(m_cfg->hudDepth), EdgeTo(m_cfg->edgeFade), GhostTo(m_cfg->ghostReduce),
-                              DomTo(m_cfg->dominance), GhostTo(m_cfg->gapFill), GhostTo(m_cfg->shiftSharpen) };
+                              DomTo(m_cfg->dominance), GhostTo(m_cfg->gapFill), GhostTo(m_cfg->shiftSharpen), RoundTo(m_cfg->roundness) };
     for (int i = 0; i < kCount; ++i)
         if (GetCapture() != m_track[i] && (int)SendMessageW(m_track[i], TBM_GETPOS, 0, 0) != pos[i])
             SendMessageW(m_track[i], TBM_SETPOS, TRUE, std::clamp(pos[i], 0, kRange));
@@ -194,6 +198,8 @@ void SliderPanel::UpdateLabels()
     if (m_cfg->shiftSharpen <= 0.0f) wcscpy_s(t, L"off");
     else swprintf(t, 64, L"%.0f%%", m_cfg->shiftSharpen * 100.0f);
     SetWindowTextW(m_value[kSharp], t);
+    swprintf(t, 64, m_cfg->realDepth ? L"%.0f%%" : L"%.0f%% (off)", m_cfg->roundness * 100.0f);
+    SetWindowTextW(m_value[kRound], t);
 }
 
 void SliderPanel::ReadSlider(int i, bool save)
@@ -219,6 +225,7 @@ void SliderPanel::ReadSlider(int i, bool save)
     case kDom:    m_cfg->dominance = DomFrom(p); break;
     case kGap:    m_cfg->gapFill = GhostFrom(p); break;
     case kSharp:  m_cfg->shiftSharpen = GhostFrom(p); break;
+    case kRound:  m_cfg->roundness = RoundFrom(p); break;
     }
     UpdateLabels();
     if (m_onChange) m_onChange(save);
@@ -261,6 +268,7 @@ LRESULT CALLBACK SliderPanel::Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             self->m_cfg->dominance = d.dominance;
             self->m_cfg->gapFill = d.gapFill;
             self->m_cfg->shiftSharpen = d.shiftSharpen;
+            self->m_cfg->roundness = d.roundness;
             self->Refresh();
             if (self->m_onChange) self->m_onChange(true);
         }

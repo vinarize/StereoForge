@@ -143,6 +143,12 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"ghost_reduction") ghostReduce = ToFloat(val, ghostReduce);
     else if (key == L"motion_comp") motionComp = ToBool(val);
     else if (key == L"gap_memory") gapMemory = ToBool(val);
+    else if (key == L"real_depth") realDepth = ToBool(val);
+    else if (key == L"real_depth_model") realDepthModel = val;
+    else if (key == L"roundness") roundness = ToFloat(val, roundness);
+    else if (key == L"ipd_mm") ipdMm = ToFloat(val, ipdMm);
+    else if (key == L"screen_width_mm") screenWidthMm = ToFloat(val, screenWidthMm);
+    else if (key == L"real_depth_every") realDepthEvery = ToFloat(val, realDepthEvery);
     else if (key == L"video_sync") {}   // removed in v42: accepted and dropped, so old files stay tidy
     else if (key == L"sbs_layout")   sbsTab = Lower(val) == L"tab" || Lower(val) == L"top-and-bottom" || Lower(val) == L"topbottom";
     else if (key == L"sr_latency")   srLatency = ToInt(val, srLatency);
@@ -195,6 +201,8 @@ std::wstring Config::Get(const std::wstring& key) const
     if (key == L"sbs_layout")   return sbsTab ? L"tab" : L"sbs";
     if (key == L"motion_comp")  return motionComp ? L"true" : L"false";
     if (key == L"gap_memory")   return gapMemory ? L"true" : L"false";
+    if (key == L"real_depth")   return realDepth ? L"true" : L"false";
+    if (key == L"roundness")    return f(roundness, L"%.2f");
     return {};
 }
 
@@ -205,7 +213,7 @@ const std::vector<std::wstring>& Config::ProfileKeys()
         L"edge_sigma", L"steps", L"depth_max_rate", L"render_scale", L"swap_eyes", L"sbs", L"game_depth",
         L"keyboard_hook", L"game_depth_scale", L"game_depth_smoothing", L"gun_pop", L"gun_range",
         L"near_range", L"flat_top", L"flat_bottom", L"flat_rects", L"dominant_eye", L"edge_fade", L"hud_depth",
-        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"edge_smooth", L"motion_comp", L"gap_memory" };
+        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"edge_smooth", L"motion_comp", L"gap_memory", L"real_depth", L"roundness" };
     return keys;
 }
 
@@ -235,6 +243,10 @@ void Config::Clamp()
     depthSquare = std::clamp(depthSquare, 0, 1036);
     strength    = std::clamp(strength, 0.0f, 0.05f);
     convergence = std::clamp(convergence, 0.0f, 1.0f);
+    roundness   = std::clamp(roundness, 0.05f, 2.0f);
+    ipdMm       = std::clamp(ipdMm, 45.0f, 80.0f);
+    screenWidthMm = screenWidthMm <= 0.0f ? 0.0f : std::clamp(screenWidthMm, 100.0f, 3000.0f);
+    realDepthEvery = std::clamp(realDepthEvery, 0.5f, 10.0f);
     depthCurve  = std::clamp(depthCurve, 0.2f, 5.0f);
     temporal    = std::clamp(temporal, 0.0f, 0.9f);
     edgeSigma   = std::clamp(edgeSigma, 0.01f, 1.0f);
@@ -465,6 +477,17 @@ bool Config::Save(const std::wstring& path) const
         "# AI depth: gaps behind objects show the real background, remembered from earlier frames (before\n"
         "# the object moved over it, or the camera moved). Where nothing was seen, the edge is stretched.\n"
         "gap_memory = %s\n"
+        "# Real-world depth (AI depth): a metric depth model, run every real_depth_every seconds, measures\n"
+        "# how deep each scene really is, so a close-up face and a wide landscape each get the right amount\n"
+        "# of depth. strength is then the most depth allowed, convergence still picks what's at the screen.\n"
+        "# roundness: share of true-to-life depth (1 = real life, which the screen can't show without rolling\n"
+        "# off the far depth a lot). ipd_mm: the distance between your eyes. screen_width_mm: 0 = ask Windows.\n"
+        "real_depth = %s\n"
+        "real_depth_model = %s\n"
+        "roundness = %.2f\n"
+        "ipd_mm = %.1f\n"
+        "screen_width_mm = %.0f\n"
+        "real_depth_every = %.1f\n"
         "# Minutes with 3D off before the depth model is unloaded to free graphics memory (0 = never).\n"
         "idle_unload_minutes = %d\n"
         "\n"
@@ -474,6 +497,7 @@ bool Config::Save(const std::wstring& path) const
         strength, convergence, depthCurve, temporal, edgeSigma, steps, depthMaxRate, renderScale, b(swapEyes), Narrow(output).c_str(), b(keyboardHook), b(gameDepth), Narrow(sbsGames).c_str(), gameDepthScale, gameDepthSmoothing, gunPop, gunRange,
         nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, Narrow(srPath).c_str(), b(showStats),
         dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeGrow, edgeSmooth, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs", b(motionComp), b(gapMemory),
+        b(realDepth), Narrow(realDepthModel).c_str(), roundness, ipdMm, screenWidthMm, realDepthEvery,
         idleUnloadMinutes, gpuIndex);
 
     if (!extraLines.empty())

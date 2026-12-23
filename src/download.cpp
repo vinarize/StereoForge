@@ -3,6 +3,8 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <cstdio>
+#include <cwchar>
+#include <algorithm>
 
 namespace
 {
@@ -129,6 +131,7 @@ bool ModelDownload::Fetch(const std::wstring& url, const std::wstring& part)
     DWORD status = 0, len = sizeof(status);
     WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &len, WINHTTP_NO_HEADER_INDEX);
     if (status == 200) have = 0;               // the server sent it all again
+    else if (status == 416 && !m_size && have) { return true; }   // already complete (size unknown): the hash check decides
     else if (status != 206)
     {
         char b[64]; snprintf(b, sizeof(b), "the server answered %lu", (unsigned long)status);
@@ -140,6 +143,15 @@ bool ModelDownload::Fetch(const std::wstring& url, const std::wstring& part)
     if (have) { LARGE_INTEGER z{}; SetFilePointerEx(f, z, nullptr, FILE_END); }
     std::vector<char> buf(1 << 16);
     unsigned long long done = have;
+    // The total for the progress figure: the known size, else what the server says.
+    unsigned long long total = m_size;
+    if (!total)
+    {
+        wchar_t cl[32] = {};
+        DWORD cll = sizeof(cl);
+        if (WinHttpQueryHeaders(req, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, cl, &cll, WINHTTP_NO_HEADER_INDEX))
+            total = have + wcstoull(cl, nullptr, 10);
+    }
     bool ok = true;
     for (;;)
     {
@@ -150,7 +162,7 @@ bool ModelDownload::Fetch(const std::wstring& url, const std::wstring& part)
         DWORD wrote = 0;
         if (!WriteFile(f, buf.data(), got, &wrote, nullptr) || wrote != got) { ok = false; m_error = "couldn't write (disk full?)"; break; }
         done += got;
-        if (m_size) m_percent = (int)(done * 100 / m_size);
+        if (total) m_percent = (int)std::min<unsigned long long>(99, done * 100 / total);
     }
     CloseHandle(f);
     return ok;

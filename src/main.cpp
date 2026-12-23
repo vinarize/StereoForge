@@ -37,6 +37,7 @@
 #include "stats.h"
 #include "download.h"
 #include "renderer.h"
+#include "metric.h"
 
 namespace
 {
@@ -64,7 +65,7 @@ namespace
         ID_PROF_EXP_FIRST = 1300,   // + index into g.profMenu
         ID_PROF_IMPORT = 1299,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
-        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_GAP_MEMORY,
+        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_GAP_MEMORY, ID_REAL_DEPTH,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -89,6 +90,8 @@ namespace
 
         Renderer renderer;
         DepthEngine depth;
+        MetricCalibrator metric;        // real-world depth: the metric model's calibration
+        bool warnedNoMetric = false;
         WindowCapture capture;
         KatangaPublisher katanga;
         SRDirect sr;
@@ -494,6 +497,7 @@ namespace
     void BringToFront(HWND h);
     void SetKeyboardHook(bool on);
     bool StartDepth();
+    void UpdateRealDepth(bool offerDownload);
     void StopTestPattern();
 
     void Start3D(HWND target)
@@ -505,6 +509,7 @@ namespace
             g.depthUnloaded = false;
             Log("Depth: loading the model again (it was unloaded while 3D was off)");
             StartDepth();
+            UpdateRealDepth(false);
         }
         g.direct = false;
         if (g.cfg.output == L"direct")
@@ -714,6 +719,10 @@ namespace
           nullptr, 668656405ull, "" },
         { L"v2base", L"https://huggingface.co/onnx-community/depth-anything-v2-base/resolve/main/onnx/model_fp16.onnx",
           nullptr, 194570657ull, "822e6c12f36cd46753dcf229ce87199310533de2d533a527756b8ef30a76d158" },
+        // Real-world depth's metric model (Depth Anything 3 Metric Large, 280 x 504).
+        // Hugging Face shows its SHA-256 but not its exact size, so it's checked by hash.
+        { L"da3metric", L"https://huggingface.co/TillBeemelmanns/Depth-Anything-V3-ONNX/resolve/main/DA3METRIC-LARGE.onnx",
+          nullptr, 0ull, "5bf4335961d5c2191e192e4fd1bcb7ece1427ac1a6fb2706553b7a9c89ef7691" },
     };
     const ModelSource* SourceOf(const wchar_t* key)
     {
@@ -740,7 +749,7 @@ namespace
         wchar_t q[400];
         swprintf_s(q, L"Download %ls (about %llu MB) from Hugging Face?\n\nIt's checked when it arrives (%ls) and only used if it matches. "
                       L"StereoForge keeps working meanwhile; an interrupted download resumes next time.",
-                   mi.label, src->size / 1000000ull, src->sha256[0] ? L"size and SHA-256" : L"exact size");
+                   mi.label, src->size / 1000000ull, src->size && src->sha256[0] ? L"size and SHA-256" : src->sha256[0] ? L"SHA-256" : L"exact size");
         if (MessageBoxW(g.hwnd, q, L"StereoForge", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES) return;
         std::vector<std::wstring> urls{ src->url1 };
         if (src->url2) urls.push_back(src->url2);
@@ -749,6 +758,87 @@ namespace
             g.downloadKey = mi.key;
             Notify(std::wstring(L"Downloading ") + mi.label + L"... (the tray menu shows progress)");
         }
+    }
+
+    // ---- Real-world depth ----
+
+    std::wstring MetricModelPath()
+    {
+        std::wstring p = g.cfg.realDepthModel;
+        if (p.size() < 2 || p[1] != L':') p = g.dir + L"\\" + p;
+        return p;
+    }
+
+    void OfferMetricDownload()
+    {
+        const ModelSource* src = SourceOf(L"da3metric");
+        if (!src) return;
+        if (g.download.Busy())
+        {
+            Notify(L"A model is downloading (" + std::to_wstring(g.download.Percent()) + L"%). Real-world depth's model can download after it.");
+            return;
+        }
+        const wchar_t* q =
+            L"Real-world depth needs the Depth Anything 3 Metric model (about 730 MB) from Hugging Face.\n\n"
+            L"It runs once every second or two (a few tens of milliseconds of graphics time each), "
+            L"and is checked when it arrives (SHA-256) and only used if it matches. Download it?";
+        if (MessageBoxW(g.hwnd, q, L"StereoForge", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES) return;
+        if (g.download.Start(MetricModelPath(), { src->url1 }, src->size, src->sha256, g.hwnd, WM_DOWNLOAD_DONE))
+        {
+            g.downloadKey = src->key;
+            Notify(L"Downloading the metric depth model... (the tray menu shows progress)");
+        }
+    }
+
+    // Starts or stops the metric model to match the settings.
+    void UpdateRealDepth(bool offerDownload)
+    {
+        const bool want = g.cfg.realDepth && !g.depthUnloaded;
+        if (!want) { if (g.metric.Running()) { g.metric.Stop(); Log("Real depth: off"); } return; }
+        g.metric.SetInterval(g.cfg.realDepthEvery);
+        if (g.metric.Running() && !g.metric.Failed()) return;
+        const std::wstring path = MetricModelPath();
+        if (!FileExists(path))
+        {
+            if (offerDownload) OfferMetricDownload();
+            else if (!g.warnedNoMetric)
+            {
+                g.warnedNoMetric = true;
+                Notify(L"Real-world depth is on but its model isn't downloaded, so the normal depth is used. "
+                       L"Turn it off and on in the tray menu to download it.");
+            }
+            return;
+        }
+        if (!g.metric.Start(path, g.renderer.AdapterIndex()))
+            Notify(L"Couldn't start the metric depth model; the normal depth is used.", true);
+    }
+
+    // The width of one screen pixel in millimetres, for the monitor the game is on.
+    float MmPerPixel(HWND w)
+    {
+        static HMONITOR cachedMon = nullptr;
+        static float cachedMm = 0.0f;
+        static int cachedPx = 0;
+        HMONITOR mon = MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
+        if (mon != cachedMon)
+        {
+            MONITORINFOEXW mi{};
+            mi.cbSize = sizeof(mi);
+            if (!GetMonitorInfoW(mon, &mi)) return 0.0f;
+            cachedPx = std::max(1L, mi.rcMonitor.right - mi.rcMonitor.left);
+            cachedMm = 0.0f;
+            if (HDC dc = CreateDCW(L"DISPLAY", mi.szDevice, nullptr, nullptr))
+            {
+                cachedMm = (float)GetDeviceCaps(dc, HORZSIZE);   // from the monitor's own description (EDID)
+                DeleteDC(dc);
+            }
+            const bool sane = cachedMm >= 150.0f && cachedMm <= 3000.0f;
+            Log("Real depth: monitor %d pixels wide, %s %.0f mm", cachedPx, sane ? "Windows says" : "unknown size, assuming", sane ? cachedMm : 597.0f);
+            if (!sane) cachedMm = 597.0f;   // the 27" Odyssey 3D
+            cachedMon = mon;
+        }
+        const float mm = g.cfg.screenWidthMm > 0.0f ? g.cfg.screenWidthMm : cachedMm;
+        return mm / (float)cachedPx;
     }
 
     // Works out which model file to use from the depth_model setting, falling
@@ -845,6 +935,11 @@ namespace
         else if (old.depthWidth != g.cfg.depthWidth)
             g.depth.ResetHistory();
         if (old.keyboardHook != g.cfg.keyboardHook) SetKeyboardHook(g.cfg.keyboardHook);
+        if (old.realDepth != g.cfg.realDepth || old.realDepthModel != g.cfg.realDepthModel || old.realDepthEvery != g.cfg.realDepthEvery)
+        {
+            if (old.realDepthModel != g.cfg.realDepthModel) g.metric.Stop();
+            UpdateRealDepth(false);
+        }
         g.sr.SetLatency(g.cfg.srLatency);
         g.sr.SetRuntimeFolder(g.cfg.srPath);
         g.sliders.Refresh();
@@ -1355,6 +1450,13 @@ namespace
         AppendMenuW(m, MF_STRING | (g.cfg.sbsTab ? MF_CHECKED : 0), ID_SBS_TAB, L"...that 3D is top-and-bottom, not side by side");
         AppendMenuW(m, MF_STRING | (g.cfg.gapMemory ? MF_CHECKED : 0), ID_GAP_MEMORY,
                     L"Remember the background for gaps behind objects");
+        {
+            std::wstring label = L"Real-world depth (each scene as deep as it really is)";
+            if (g.download.Busy() && g.downloadKey == L"da3metric")
+                label += L" (downloading " + std::to_wstring(g.download.Percent()) + L"%)";
+            else if (!FileExists(MetricModelPath())) label += L" (download...)";
+            AppendMenuW(m, MF_STRING | (g.cfg.realDepth ? MF_CHECKED : 0), ID_REAL_DEPTH, label.c_str());
+        }
         AppendMenuW(m, MF_STRING | (g.cfg.gapFill > 0.0f ? MF_CHECKED : 0), ID_GAP_FILL,
                     L"Fill gaps behind objects (instead of stretching)");
         AppendMenuW(m, MF_STRING | (g.cfg.motionComp ? MF_CHECKED : 0), ID_MOTION_COMP,
@@ -1551,6 +1653,17 @@ namespace
                     ? L"Showing only the shifted eye, flat in both eyes: judge its quality while you move the sliders. Same item to go back to 3D."
                     : L"Back to 3D.");
             }
+            else if (id == ID_REAL_DEPTH)
+            {
+                const Config old = g.cfg;
+                g.cfg.realDepth = !g.cfg.realDepth;
+                g.warnedNoMetric = false;
+                SaveSettings();
+                SettingsChanged(old);
+                if (g.cfg.realDepth && !FileExists(MetricModelPath())) OfferMetricDownload();
+                else Notify(g.cfg.realDepth ? L"Real-world depth on: the depth now follows how deep each scene really is (from the next calibration, a second or two)."
+                                            : L"Real-world depth off.");
+            }
             else if (id == ID_GAP_MEMORY)
             {
                 const Config old = g.cfg;
@@ -1699,7 +1812,12 @@ namespace
             Hotkey((int)wp);
             return 0;
         case WM_DOWNLOAD_DONE:
-            if (wp)
+            if (wp && g.downloadKey == L"da3metric")
+            {
+                Notify(L"The metric depth model downloaded and checked. Real-world depth starts now.");
+                UpdateRealDepth(false);
+            }
+            else if (wp)
             {
                 const ModelInfo* mi = FindModel(g.downloadKey.c_str());
                 Notify(std::wstring(mi ? mi->label : L"The model") + L" downloaded and checked. Switching to it.");
@@ -1872,7 +1990,10 @@ namespace
             g.running = false;
             return;
         }
+        g.renderer.SetMetric(&g.metric);
         StartDepth();   // the AI model's GPU session went with it
+        g.metric.Stop();
+        UpdateRealDepth(false);
         if (was && IsWindow(t)) Start3D(t);
         Notify(L"The graphics driver reset. 3D is back on.");
     }
@@ -2029,6 +2150,12 @@ namespace
             else Notify(L"The ReShade add-on is running but the depth sharing didn't work, so AI depth is used. See ReShade.log.", true);
         }
         g.cfg.halfWidthEyes = g.direct;
+        if (g.cfg.realDepth)
+        {
+            g.metric.Poll();
+            RECT ar{};
+            g.cfg.outputWidthMm = ClientScreenRect(g.target, ar) ? (float)(ar.right - ar.left) * MmPerPixel(g.target) : 0.0f;
+        }
         LARGE_INTEGER t0, t1, qf;
         QueryPerformanceFrequency(&qf);
         QueryPerformanceCounter(&t0);
@@ -2136,6 +2263,19 @@ namespace
                                g.cfg.dominantEye == 1 ? L"left" : L"right", dom * 100.0f,
                                g.cfg.dominantEye == 1 ? L"right" : L"left", g.abEven ? L" (A/B: 50/50)" : L"");
                 }
+                wchar_t realLine[200];
+                if (!g.cfg.realDepth) wcscpy_s(realLine, L"off");
+                else if (g.gameDepth.Live()) wcscpy_s(realLine, L"not needed (exact game depth)");
+                else if (!g.metric.Running()) wcscpy_s(realLine, L"model not downloaded");
+                else if (g.metric.Failed()) wcscpy_s(realLine, L"the metric model failed (see the log)");
+                else if (!g.metric.Have()) swprintf_s(realLine, L"calibrating... (%u didn't fit)", g.metric.Rejected());
+                else
+                {
+                    const float gain = g.renderer.RealDepthGain();
+                    swprintf_s(realLine, L"on, %.0f s ago (agreement %.2f)\n         %.1fx the slider's depth%ls, metric model %.0f ms",
+                               g.metric.SecondsSinceFit(), g.metric.Quality(), gain,
+                               gain > 1.5f ? L" (far depth rolled off)" : L"", g.metric.MetricMs());
+                }
                 swprintf_s(t,
                     L"Game:    %ls\n"
                     L"Program: %ls%ls\n"
@@ -2146,7 +2286,8 @@ namespace
                     L"3D: depth %.2f%%, pop-out %.0f%%, close-up %.0f%%\n"
                     L"Eyes:    %ls\n"
                     L"Depth follows movement: %ls\n"
-                    L"Background memory: %ls",
+                    L"Background memory: %ls\n"
+                    L"Real-world depth: %ls",
                     WindowTitle(g.target).substr(0, 44).c_str(),
                     exe.c_str(), g.profile.empty() ? L" (main settings)" : L" (its own settings)",
                     g.fps, depthLine.c_str(), perRender,
@@ -2154,7 +2295,8 @@ namespace
                     g.cfg.strength * 100.0f, (1.0f - g.cfg.convergence) * 100.0f, g.cfg.gunPop * 100.0f,
                     eyesLine,
                     g.renderer.MotionCompActive() ? L"on" : !g.cfg.motionComp ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth",
-                    g.renderer.MemoryActive() ? L"on" : !g.cfg.gapMemory ? L"off" : g.gameDepth.Live() ? L"off (game depth)" : L"waiting for depth");
+                    g.renderer.MemoryActive() ? L"on" : !g.cfg.gapMemory ? L"off" : g.gameDepth.Live() ? L"off (game depth)" : L"waiting for depth",
+                    realLine);
                 g.stats.SetText(t);
             }
             UpdateTooltip();
@@ -2320,7 +2462,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v49 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v50 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
@@ -2371,9 +2513,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         std::string err;
         if (!DepthEngine::LoadOrt(err)) Log("Depth: %s", err.c_str());
     }
+    g.renderer.SetMetric(&g.metric);
     if (StartDepth())
         Notify(L"Running on " + g.renderer.AdapterName() + L" with " + g.modelLabel +
                L".\nStart the game; 3D starts by itself, or press Ctrl+Alt+3 on the game.");
+    UpdateRealDepth(false);
     UpdateTooltip();
     if (g.cfg.showStats) g.stats.Show(inst, nullptr, [] { g.cfg.showStats = false; SaveSettings(); });
 
@@ -2414,6 +2558,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 GetTickCount() - g.idleSince >= (DWORD)g.cfg.idleUnloadMinutes * 60000u)
             {
                 g.depth.Stop();
+                g.metric.Stop();
                 g.depthUnloaded = true;
                 Log("Depth: model unloaded after %d minutes with 3D off (it loads again for the next game)", g.cfg.idleUnloadMinutes);
             }
@@ -2453,6 +2598,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     Stop3D(nullptr);
     g.sr.Shutdown();
     if (g_kbHook) UnhookWindowsHookEx(g_kbHook);
+    g.metric.Stop();
     g.depth.Stop();
     if (g.trayAdded) Shell_NotifyIconW(NIM_DELETE, &g.nid);
     if (g.anchor) DestroyWindow(g.anchor);
