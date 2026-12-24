@@ -103,7 +103,12 @@ Check with **Ctrl+Alt+D** (depth view): near things should be white, far things 
 | Ctrl+Alt+PgUp / PgDn | game depth: more depth up close / in the distance |
 | Ctrl+Alt+Q | quit StereoForge |
 
-You can also click the tray icon for a menu: start/stop, model, presets, output, settings, log and quit.
+You can also click the tray icon for a menu: sliders, stats, start/stop 3D and the mode at the top, then
+submenus: **Picture extras** (soft hair edges, close-up depth, real-world depth, steadier edges, depth
+follows movement, gap fill), **Depth** (model, updates, presets, flat HUD boxes, depth view), **Eyes**,
+**Output** (built-in or Stereo Loom, eye tracking, side-by-side input), **Games** (this game's settings,
+games with their own settings, game depth, hotkeys) and **Tools** (test pattern, saved frames, settings
+file, log).
 If a game with strict anti-cheat objects to the keyboard hook, untick **Hotkeys work in every game**
 (or give that game its own settings with `keyboard_hook = false`).
 

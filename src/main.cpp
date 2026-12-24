@@ -1513,6 +1513,7 @@ namespace
         HMENU m = CreatePopupMenu();
         AppendMenuW(m, MF_STRING, ID_SLIDERS, L"3D sliders...\tCtrl+Alt+A");
         AppendMenuW(m, MF_STRING | (g.stats.Visible() ? MF_CHECKED : 0), ID_STATS, L"Stats window\tCtrl+Alt+I");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         if (g.active) AppendMenuW(m, MF_STRING, ID_STOP, (L"Stop 3D on \"" + WindowTitle(g.target).substr(0, 40) + L"\"").c_str());
         else
         {
@@ -1536,7 +1537,6 @@ namespace
             AppendMenuW(m, MF_STRING, ID_START, L"Start 3D on the game");
             AppendMenuW(m, MF_STRING, ID_START_DELAYED, L"Start 3D on the window I switch to (5 s)");
         }
-        AppendMenuW(m, MF_STRING | (g.testPattern ? MF_CHECKED : 0), ID_TEST, L"3D test pattern (no game needed)\tCtrl+Alt+T");
         {
             // Mode: its own submenu, near the top, named with the mode now.
             HMENU modes = CreatePopupMenu();
@@ -1549,18 +1549,35 @@ namespace
             AppendMenuW(m, MF_POPUP, (UINT_PTR)modes, (std::wstring(L"Mode: ") + now).c_str());
         }
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(m, MF_STRING | (g.showDepth ? MF_CHECKED : 0), ID_SHOW_DEPTH, L"Show depth map\tCtrl+Alt+D");
-        AppendMenuW(m, MF_STRING | (g.active ? 0 : MF_GRAYED), ID_SAVE_FRAME, L"Save this frame (3D picture + depth map)\tCtrl+Alt+P");
-        AppendMenuW(m, MF_STRING | (g.cfg.swapEyes ? MF_CHECKED : 0), ID_SWAP, L"Swap eyes\tCtrl+Alt+S");
-        HMENU dom = CreatePopupMenu();
-        AppendMenuW(dom, MF_STRING | (g.cfg.dominantEye == 0 ? MF_CHECKED : 0), ID_DOM_FIRST + 0, L"None: both eyes share the 3D");
-        AppendMenuW(dom, MF_STRING | (g.cfg.dominantEye == 1 ? MF_CHECKED : 0), ID_DOM_FIRST + 1, L"Left: left eye sees the game untouched");
-        AppendMenuW(dom, MF_STRING | (g.cfg.dominantEye == 2 ? MF_CHECKED : 0), ID_DOM_FIRST + 2, L"Right: right eye sees the game untouched");
-        AppendMenuW(dom, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(dom, MF_STRING | (g.renderer.PreviewShifted() ? MF_CHECKED : 0), ID_PREVIEW_SHIFTED,
-                    L"Show only the shifted eye (flat, for tuning)");
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)dom, L"Dominant eye");
-        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+
+        // Picture extras: the features a mode switches.
+        HMENU xM = CreatePopupMenu();
+        AppendMenuW(xM, MF_STRING | (g.cfg.steadyEdges ? MF_CHECKED : 0), ID_STEADY,
+                    L"Steadier edges (no shimmering outlines)");
+        {
+            std::wstring label = L"Real-world depth (each scene as deep as it really is)";
+            if (g.download.Busy() && g.downloadKey == L"da3metric")
+                label += L" (downloading " + std::to_wstring(g.download.Percent()) + L"%)";
+            else if (!FileExists(MetricModelPath())) label += L" (download...)";
+            AppendMenuW(xM, MF_STRING | (g.cfg.realDepth ? MF_CHECKED : 0), ID_REAL_DEPTH, label.c_str());
+        }
+        {
+            std::wstring label = L"Soft hair edges (people; runs a matting model: costs GPU time)";
+            if (g.download.Busy() && g.downloadKey == L"modnet")
+                label += L" (downloading " + std::to_wstring(g.download.Percent()) + L"%)";
+            else if (!FileExists(MatteModelPath())) label += L" (download...)";
+            AppendMenuW(xM, MF_STRING | (g.cfg.softEdges ? MF_CHECKED : 0), ID_SOFT_EDGES, label.c_str());
+        }
+        AppendMenuW(xM, MF_STRING | (g.cfg.cropPass ? MF_CHECKED : 0), ID_CROP_PASS,
+                    L"Sharper close-up depth (runs the depth model again: costs GPU time)");
+        AppendMenuW(xM, MF_STRING | (g.cfg.gapFill > 0.0f ? MF_CHECKED : 0), ID_GAP_FILL,
+                    L"Fill gaps behind objects (instead of stretching)");
+        AppendMenuW(xM, MF_STRING | (g.cfg.motionComp ? MF_CHECKED : 0), ID_MOTION_COMP,
+                    L"Depth follows movement (motion compensation)");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)xM, L"Picture extras");
+
+        // Depth: the model, how often, presets, flat boxes, the depth view.
+        HMENU depthM = CreatePopupMenu();
         HMENU models = CreatePopupMenu();
         const std::wstring cur = Lower(g.cfg.depthModel);
         for (size_t i = 0; i < sizeof(kModels) / sizeof(kModels[0]); ++i)
@@ -1574,73 +1591,74 @@ namespace
             AppendMenuW(models, MF_STRING | (cur == mi.key ? MF_CHECKED : 0) | (downloading ? MF_GRAYED : 0),
                         ID_MODEL_FIRST + (UINT)i, text.c_str());
         }
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)models, L"Depth model");
+        AppendMenuW(depthM, MF_POPUP, (UINT_PTR)models, L"Depth model");
         HMENU rates = CreatePopupMenu();
         for (size_t i = 0; i < sizeof(kRates) / sizeof(kRates[0]); ++i)
         {
             const std::wstring text = kRates[i] == 0 ? std::wstring(L"Every frame") : std::to_wstring(kRates[i]) + L" a second";
             AppendMenuW(rates, MF_STRING | (g.cfg.depthMaxRate == kRates[i] ? MF_CHECKED : 0), ID_RATE_FIRST + (UINT)i, text.c_str());
         }
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)rates, L"Depth updates");
+        AppendMenuW(depthM, MF_POPUP, (UINT_PTR)rates, L"Depth updates");
         HMENU presets = CreatePopupMenu();
         AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kQuality, L"Quality (best depth, most GPU)");
         AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kBalanced, L"Balanced");
         AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kPerformance, L"Performance (most frame rate for the game)");
         AppendMenuW(presets, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kCleanerEye, L"Cleaner other eye (keeps the model)");
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)presets, L"Quality / speed preset");
+        AppendMenuW(depthM, MF_POPUP, (UINT_PTR)presets, L"Quality / speed preset");
         HMENU boxes = CreatePopupMenu();
         for (UINT i = 0; i < kRectCount; ++i)
             AppendMenuW(boxes, MF_STRING | (HasRect(i) ? MF_CHECKED : 0), ID_RECT_FIRST + i, kRects[i].name);
         AppendMenuW(boxes, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(boxes, MF_STRING | MF_GRAYED, 0, L"Your own boxes: flat_rects in the settings file");
         AppendMenuW(boxes, MF_STRING | MF_GRAYED, 0, L"The depth view (Ctrl+Alt+D) shows them in blue");
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)boxes, L"Keep HUD boxes flat");
-        HMENU outs = CreatePopupMenu();
+        AppendMenuW(depthM, MF_POPUP, (UINT_PTR)boxes, L"Keep HUD boxes flat");
+        AppendMenuW(depthM, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(depthM, MF_STRING | (g.showDepth ? MF_CHECKED : 0), ID_SHOW_DEPTH, L"Show depth map\tCtrl+Alt+D");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)depthM, L"Depth");
+
+        // Eyes
+        HMENU eyesM = CreatePopupMenu();
+        AppendMenuW(eyesM, MF_STRING | (g.cfg.swapEyes ? MF_CHECKED : 0), ID_SWAP, L"Swap eyes\tCtrl+Alt+S");
+        AppendMenuW(eyesM, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(eyesM, MF_STRING | MF_GRAYED, 0, L"Dominant eye:");
+        AppendMenuW(eyesM, MF_STRING | (g.cfg.dominantEye == 0 ? MF_CHECKED : 0), ID_DOM_FIRST + 0, L"None: both eyes share the 3D");
+        AppendMenuW(eyesM, MF_STRING | (g.cfg.dominantEye == 1 ? MF_CHECKED : 0), ID_DOM_FIRST + 1, L"Left: left eye sees the game untouched");
+        AppendMenuW(eyesM, MF_STRING | (g.cfg.dominantEye == 2 ? MF_CHECKED : 0), ID_DOM_FIRST + 2, L"Right: right eye sees the game untouched");
+        AppendMenuW(eyesM, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(eyesM, MF_STRING | (g.renderer.PreviewShifted() ? MF_CHECKED : 0), ID_PREVIEW_SHIFTED,
+                    L"Show only the shifted eye (flat, for tuning)");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)eyesM, L"Eyes");
+
+        // Output: where the 3D goes, and side-by-side input.
+        HMENU outM = CreatePopupMenu();
         const bool wantDirect = g.cfg.output == L"direct";
-        AppendMenuW(outs, MF_STRING | (wantDirect ? MF_CHECKED : 0), ID_OUT_DIRECT, L"Built-in (no Stereo Loom needed)");
-        AppendMenuW(outs, MF_STRING | (wantDirect ? 0 : MF_CHECKED), ID_OUT_LOOM, L"Stereo Loom");
-        AppendMenuW(outs, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(outM, MF_STRING | (wantDirect ? MF_CHECKED : 0), ID_OUT_DIRECT, L"Built-in (no Stereo Loom needed)");
+        AppendMenuW(outM, MF_STRING | (wantDirect ? 0 : MF_CHECKED), ID_OUT_LOOM, L"Stereo Loom");
+        AppendMenuW(outM, MF_SEPARATOR, 0, nullptr);
         const wchar_t* lat[3] = { L"Eye tracking: snappiest (1 refresh ahead)", L"Eye tracking: Leia's usual (2 ahead)",
                                   L"Eye tracking: smoothest (3 ahead)" };
         for (int i = 1; i <= 3; ++i)
-            AppendMenuW(outs, MF_STRING | (g.cfg.srLatency == i ? MF_CHECKED : 0) | (wantDirect ? 0 : MF_GRAYED),
+            AppendMenuW(outM, MF_STRING | (g.cfg.srLatency == i ? MF_CHECKED : 0) | (wantDirect ? 0 : MF_GRAYED),
                         ID_LATENCY_FIRST + i, lat[i - 1]);
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)outs, L"3D output");
+        
+        AppendMenuW(outM, MF_SEPARATOR, 0, nullptr);
         if (g.active)
-            AppendMenuW(m, MF_STRING | (g.sbs ? MF_CHECKED : 0), ID_SBS, L"This window shows side-by-side 3D (game or video)");
+            AppendMenuW(outM, MF_STRING | (g.sbs ? MF_CHECKED : 0), ID_SBS, L"This window shows side-by-side 3D (game or video)");
         else
-            AppendMenuW(m, MF_STRING | (g.sbsNext ? MF_CHECKED : 0), ID_SBS, L"The next window I start is side-by-side 3D (game or video)");
-        AppendMenuW(m, MF_STRING | (g.cfg.sbsTab ? MF_CHECKED : 0), ID_SBS_TAB, L"...that 3D is top-and-bottom, not side by side");
-        AppendMenuW(m, MF_STRING | (g.cfg.steadyEdges ? MF_CHECKED : 0), ID_STEADY,
-                    L"Steadier edges (no shimmering outlines)");
-        {
-            std::wstring label = L"Real-world depth (each scene as deep as it really is)";
-            if (g.download.Busy() && g.downloadKey == L"da3metric")
-                label += L" (downloading " + std::to_wstring(g.download.Percent()) + L"%)";
-            else if (!FileExists(MetricModelPath())) label += L" (download...)";
-            AppendMenuW(m, MF_STRING | (g.cfg.realDepth ? MF_CHECKED : 0), ID_REAL_DEPTH, label.c_str());
-        }
-        {
-            std::wstring label = L"Soft hair edges (people; runs a matting model: costs GPU time)";
-            if (g.download.Busy() && g.downloadKey == L"modnet")
-                label += L" (downloading " + std::to_wstring(g.download.Percent()) + L"%)";
-            else if (!FileExists(MatteModelPath())) label += L" (download...)";
-            AppendMenuW(m, MF_STRING | (g.cfg.softEdges ? MF_CHECKED : 0), ID_SOFT_EDGES, label.c_str());
-        }
-        AppendMenuW(m, MF_STRING | (g.cfg.cropPass ? MF_CHECKED : 0), ID_CROP_PASS,
-                    L"Sharper close-up depth (runs the depth model again: costs GPU time)");
-        AppendMenuW(m, MF_STRING | (g.cfg.gapFill > 0.0f ? MF_CHECKED : 0), ID_GAP_FILL,
-                    L"Fill gaps behind objects (instead of stretching)");
-        AppendMenuW(m, MF_STRING | (g.cfg.motionComp ? MF_CHECKED : 0), ID_MOTION_COMP,
-                    L"Depth follows movement (motion compensation)");
+            AppendMenuW(outM, MF_STRING | (g.sbsNext ? MF_CHECKED : 0), ID_SBS, L"The next window I start is side-by-side 3D (game or video)");
+        AppendMenuW(outM, MF_STRING | (g.cfg.sbsTab ? MF_CHECKED : 0), ID_SBS_TAB, L"...that 3D is top-and-bottom, not side by side");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)outM, L"Output");
+
+        // Games: this game, games with their own settings, game depth, hotkeys.
+        HMENU gameM = CreatePopupMenu();
         if (g.active && !IsNotAGame(g.target))
         {
             const std::wstring exe = ExeName(g.target);
             if (!exe.empty())
-                AppendMenuW(m, MF_STRING | (g.profile.empty() ? 0 : MF_CHECKED), ID_PROFILE,
+                AppendMenuW(gameM, MF_STRING | (g.profile.empty() ? 0 : MF_CHECKED), ID_PROFILE,
                             (L"Remember these settings for this game (" + exe + L")").c_str());
-            AppendMenuW(m, MF_STRING, ID_RESHADE_CHECK, L"Check this game's game-depth (ReShade) setup...");
+            AppendMenuW(gameM, MF_STRING, ID_RESHADE_CHECK, L"Check this game's game-depth (ReShade) setup...");
         }
         g.profMenu.clear();
         {
@@ -1660,18 +1678,25 @@ namespace
             }
             if (!g.profMenu.empty()) AppendMenuW(pm, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(pm, MF_STRING, ID_PROF_IMPORT, L"Import a game's settings...");
-            AppendMenuW(m, MF_POPUP, (UINT_PTR)pm, L"Games with their own settings");
+            AppendMenuW(gameM, MF_POPUP, (UINT_PTR)pm, L"Games with their own settings");
         }
-        AppendMenuW(m, MF_STRING | (g.cfg.keyboardHook && !g.acHookOff ? MF_CHECKED : 0), ID_KBHOOK,
+        AppendMenuW(gameM, MF_STRING | (g.cfg.keyboardHook && !g.acHookOff ? MF_CHECKED : 0), ID_KBHOOK,
                     g.acHookOff ? L"Hotkeys work in every game (off: this game has anti-cheat)"
                                 : L"Hotkeys work in every game (turn off for strict anti-cheat)");
-        AppendMenuW(m, MF_STRING | (g.cfg.gameDepth ? MF_CHECKED : 0), ID_GAME_DEPTH,
+        AppendMenuW(gameM, MF_STRING | (g.cfg.gameDepth ? MF_CHECKED : 0), ID_GAME_DEPTH,
                     g.gameDepth.Live() ? L"Use the game's depth (in use)" : L"Use the game's depth (ReShade add-on)");
-        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(m, MF_STRING, ID_SETTINGS, L"Open settings file");
-        AppendMenuW(m, MF_STRING, ID_RELOAD, L"Reload settings");
-        AppendMenuW(m, MF_STRING, ID_LOG, L"Open log");
-        AppendMenuW(m, MF_STRING, ID_CAPTURES, L"Open the saved frames folder");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)gameM, L"Games");
+
+        // Tools: test pattern, saving frames, files.
+        HMENU toolsM = CreatePopupMenu();
+        AppendMenuW(toolsM, MF_STRING | (g.testPattern ? MF_CHECKED : 0), ID_TEST, L"3D test pattern (no game needed)\tCtrl+Alt+T");
+        AppendMenuW(toolsM, MF_STRING | (g.active ? 0 : MF_GRAYED), ID_SAVE_FRAME, L"Save this frame (3D picture + depth map)\tCtrl+Alt+P");
+        AppendMenuW(toolsM, MF_STRING, ID_CAPTURES, L"Open the saved frames folder");
+        AppendMenuW(toolsM, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(toolsM, MF_STRING, ID_SETTINGS, L"Open settings file");
+        AppendMenuW(toolsM, MF_STRING, ID_RELOAD, L"Reload settings");
+        AppendMenuW(toolsM, MF_STRING, ID_LOG, L"Open log");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)toolsM, L"Tools");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING, ID_QUIT, L"Quit StereoForge\tCtrl+Alt+Q");
 
