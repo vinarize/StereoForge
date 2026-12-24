@@ -1537,6 +1537,17 @@ namespace
             AppendMenuW(m, MF_STRING, ID_START_DELAYED, L"Start 3D on the window I switch to (5 s)");
         }
         AppendMenuW(m, MF_STRING | (g.testPattern ? MF_CHECKED : 0), ID_TEST, L"3D test pattern (no game needed)\tCtrl+Alt+T");
+        {
+            // Mode: its own submenu, near the top, named with the mode now.
+            HMENU modes = CreatePopupMenu();
+            AppendMenuW(modes, MF_STRING | (g.cfg.mode == 3 ? MF_CHECKED : 0), ID_MODE_AUTO, L"Auto (video for browsers and players, game for the rest)");
+            AppendMenuW(modes, MF_STRING | (g.cfg.mode == 1 ? MF_CHECKED : 0), ID_MODE_GAME, L"Game (fastest: the costly extras off)");
+            AppendMenuW(modes, MF_STRING | (g.cfg.mode == 2 ? MF_CHECKED : 0), ID_MODE_VIDEO, L"Video (best picture: all the extras on)");
+            AppendMenuW(modes, MF_STRING | (g.cfg.mode == 0 ? MF_CHECKED : 0), ID_MODE_CUSTOM, L"Custom (the extras as you set them)");
+            const wchar_t* now = g.cfg.mode == 1 ? L"Game" : g.cfg.mode == 2 ? L"Video" : g.cfg.mode == 0 ? L"Custom"
+                               : (g.active ? (g_modeVideo ? L"Auto (video now)" : L"Auto (game now)") : L"Auto");
+            AppendMenuW(m, MF_POPUP, (UINT_PTR)modes, (std::wstring(L"Mode: ") + now).c_str());
+        }
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(m, MF_STRING | (g.showDepth ? MF_CHECKED : 0), ID_SHOW_DEPTH, L"Show depth map\tCtrl+Alt+D");
         AppendMenuW(m, MF_STRING | (g.active ? 0 : MF_GRAYED), ID_SAVE_FRAME, L"Save this frame (3D picture + depth map)\tCtrl+Alt+P");
@@ -1610,10 +1621,6 @@ namespace
             else if (!FileExists(MetricModelPath())) label += L" (download...)";
             AppendMenuW(m, MF_STRING | (g.cfg.realDepth ? MF_CHECKED : 0), ID_REAL_DEPTH, label.c_str());
         }
-        AppendMenuW(m, MF_STRING | (g.cfg.mode == 1 ? MF_CHECKED : 0), ID_MODE_GAME, L"Game mode (fastest: the costly extras off)");
-        AppendMenuW(m, MF_STRING | (g.cfg.mode == 2 ? MF_CHECKED : 0), ID_MODE_VIDEO, L"Video mode (best picture: all the extras on)");
-        AppendMenuW(m, MF_STRING | (g.cfg.mode == 3 ? MF_CHECKED : 0), ID_MODE_AUTO, L"Auto mode (video for browsers and players, game for the rest)");
-        AppendMenuW(m, MF_STRING | (g.cfg.mode == 0 ? MF_CHECKED : 0), ID_MODE_CUSTOM, L"Custom (the extras as set below)");
         {
             std::wstring label = L"Soft hair edges (people; runs a matting model: costs GPU time)";
             if (g.download.Busy() && g.downloadKey == L"modnet")
