@@ -6,6 +6,8 @@
 #include "config.h"
 
 #include <algorithm>
+#include <new>
+#include <thread>
 #include <cstdint>
 #include <cwchar>
 #include <unknwn.h>
@@ -232,11 +234,43 @@ bool WindowCapture::Start(ID3D11Device* d3d, HWND target)
 void WindowCapture::Stop()
 {
     if (m->frameEvent) CancelWaitableTimer(m->frameEvent);
-    CloseAndRelease(m->current);
-    CloseAndRelease(m->session);
-    CloseAndRelease(m->pool);
-    SafeRelease(m->item);
-    SafeRelease(m->device);
+    // Closing a capture asks Windows' capture service (in another process) to
+    // end it, and that call waits for the answer. When the game is closing or
+    // stuck itself, the answer can take a long time or never come (this froze
+    // StereoForge when Battlefield 6 closed). So the closing happens on a
+    // thread of its own and StereoForge carries on at once. The objects are
+    // free-threaded and this process's threads share one Windows Runtime
+    // apartment, so another thread may close them.
+    struct Old { IDirect3D11CaptureFrame* current; IGraphicsCaptureSession* session; IDirect3D11CaptureFramePool* pool;
+                 IGraphicsCaptureItem* item; IInspectable* device; };
+    Old* old = new (std::nothrow) Old{ m->current, m->session, m->pool, m->item, m->device };
+    m->current = nullptr; m->session = nullptr; m->pool = nullptr; m->item = nullptr; m->device = nullptr;
+    auto closeAll = [](Old* o) {
+        const ULONGLONG t0 = GetTickCount64();
+        CloseAndRelease(o->current);
+        CloseAndRelease(o->session);
+        CloseAndRelease(o->pool);
+        SafeRelease(o->item);
+        SafeRelease(o->device);
+        const ULONGLONG ms = GetTickCount64() - t0;
+        if (ms >= 1000) Log("Capture: closing the old capture took %.1f s (done in the background)", ms / 1000.0);
+        delete o;
+    };
+    if (old)
+    {
+        bool started = false;
+        try
+        {
+            std::thread([closeAll, old] {
+                RoInitialize(RO_INIT_MULTITHREADED);
+                closeAll(old);
+                RoUninitialize();
+            }).detach();
+            started = true;
+        }
+        catch (...) {}
+        if (!started) closeAll(old);   // no thread to be had: close here, as before
+    }
     m->needRecreate = false;
     m->running = false;
     m->target = nullptr;
