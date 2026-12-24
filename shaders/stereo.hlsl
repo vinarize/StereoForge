@@ -32,7 +32,7 @@ cbuffer Params : register(b0)
     float  sharpen;      // 0..1: sharpen the shifted eye(s), against the slight blur of resampling
     float  edgeGrow;     // AI depth: pixels to grow near edges by, sideways (0..8)
     float  edgeSmooth;   // AI depth: up-and-down smoothing (Gaussian sigma, pixels)
-    float  memOn;        // background memory: 1 = gaps take what was seen there before
+    float  padMem;       // (was background memory, removed in v55)
     float  cropOn;       // close-up depth: how much of the sharper crop depth to use (0..1)
     float4 cropRect;     // close-up depth: the crop, x, y, width, height (fractions of the picture)
     float  softOn;       // soft hair edges: how much (0..1; fades in and out)
@@ -81,8 +81,6 @@ Texture2D<float> depthTex : register(t1);   // low-res depth (upsample pass) or 
 Texture2D        guideTex : register(t2);   // the small picture the depth was made from
 Texture2D        curTex   : register(t3);   // motion compensation: the current picture, as small as the guide
 Texture2D<float2> motionTex : register(t4); // motion compensation: where each block of the current picture was in the guide (UV)
-Texture2D        memTex   : register(t5);   // background memory: colour (linear) and depth (a) of what was last seen at each spot
-Texture2D<float> memConf  : register(t6);   // background memory: how much to trust it (1 = seen this frame, fades while covered)
 Texture2D        globalTex : register(t7);  // background memory: the camera's motion since the last frame (xy), a cut (z)
 Texture2D<float> cropDepthTex : register(t8); // close-up depth: the depth model's second run, on a crop around the subject
 Texture2D        cropGuideTex : register(t9); // close-up depth: the picture of that crop
@@ -386,12 +384,7 @@ float3 FetchSurface(float2 p, float2 foot, float nRef)
 }
 
 // ---------------------------------------------------------------------------
-// Background memory. Each frame, every spot of the picture where the
-// background is visible is remembered (colour and depth); where something
-// nearer now covers it, the old memory is kept (fading slowly), moved along
-// with the camera. Gaps in the shifted eye then show the real background
-// instead of a stretched edge.
-
+// The picture's motion since the last frame (for steadier edges):
 // The camera's motion since the last frame: the typical motion of the
 // picture's blocks (only blocks that moved count, then a trimmed average),
 // and whether the picture changed completely (a cut).
@@ -432,38 +425,6 @@ float4 PSGlobalMotion(VSOut i) : SV_Target
     return float4(g, diff / 576.0 > 0.12 ? 1.0 : 0.0, 0.0);
 }
 
-struct MemOut
-{
-    float4 colour : SV_Target0;   // rgb linear, a = depth
-    float  conf   : SV_Target1;
-};
-
-// Reads last frame's memory (memTex/memConf), writes this frame's.
-MemOut PSMemUpdate(VSOut i)
-{
-    float2 uv = i.uv;
-    float4 gl = globalTex.Load(int3(0, 0, 0));
-    float2 pu = uv + gl.xy;                       // where this spot was last frame
-    float4 prev = memTex.SampleLevel(linClamp, pu, 0);
-    float pk = memConf.SampleLevel(linClamp, pu, 0);
-    if (any(pu < 0.0) || any(pu > 1.0) || gl.z > 0.5) pk = 0.0;
-    float n = depthTex.SampleLevel(pointClamp, uv, 0);
-    float dw, dh;
-    depthTex.GetDimensions(dw, dh);
-    float3 c = Fetch(uv, float2(1.0 / dw, 1.0 / dh));
-    MemOut o;
-    if (n <= prev.a + 0.04 || pk < 0.05)
-    {
-        o.colour = float4(c, n);                  // visible now (or nothing remembered): remember it
-        o.conf = 1.0;
-    }
-    else
-    {
-        o.colour = prev;                          // covered by something nearer: keep what was behind
-        o.conf = pk * 0.985;                      // fading (about a second at 60 fps to half)
-    }
-    return o;
-}
 
 // ---------------------------------------------------------------------------
 // Steadier edges: the depth model's edges wobble a little from frame to frame
@@ -566,9 +527,10 @@ float PSThinFill(VSOut i) : SV_Target
     return n + w * (nN - n);
 }
 
-// This eye's depth with the person's soft rim pulled to the person's depth
-// (only on the side where the person moves over the background), and the
-// background depth there for the shader to find what's behind it.
+// This eye's depth with the person's soft rim (hair) pulled to the person's
+// depth, and, on the side where this eye sees the person move over the
+// background, the background's depth there for the shader to find what's
+// behind it (-1 elsewhere).
 float2 PSSoftDepth(VSOut i) : SV_Target
 {
     float n = depthTex.SampleLevel(pointClamp, i.uv, 0);
@@ -580,7 +542,11 @@ float2 PSSoftDepth(VSOut i) : SV_Target
     float aL = alphaTex.SampleLevel(linClamp, i.uv - float2(2.0 * px, 0.0), 0);
     float aR = alphaTex.SampleLevel(linClamp, i.uv + float2(2.0 * px, 0.0), 0);
     float farDir = aR > aL ? -1.0 : 1.0;                 // toward the background
-    if (farDir != eyeSign) return float2(n, -1.0);       // the side where a gap opens: as it was
+    // Both sides of a person: the hair moves with them (left at the background's
+    // depth it stays behind, detached). Only on the side where this eye sees
+    // the person move over the background is its background part swapped too
+    // (on the other side what's behind it was hidden behind the person).
+    bool swapSide = farDir == eyeSign;
     // The person's own depth close by (clearly the person), and the background's.
     float nN = 0.0, nF = 1.0;
     [unroll] for (int k = 1; k <= 8; k++)
@@ -592,7 +558,7 @@ float2 PSSoftDepth(VSOut i) : SV_Target
     }
     if (nN <= n || nN - nF < 0.15 || nF >= 1.0) return float2(n, -1.0);
     float w = saturate((a - 0.02) / 0.5) * softOn;
-    return float2(n + w * (nN - n), nF);
+    return float2(n + w * (nN - n), swapSide ? nF : -1.0);
 }
 
 float4 PSStereo(VSOut i) : SV_Target
@@ -711,7 +677,7 @@ float4 PSStereo(VSOut i) : SV_Target
     // background's own texture.
     float2 cpos = suv;    // where this pixel's colour came from (moves into the background when a gap is filled)
     float  filled = 0.0;  // how much of the colour is gap fill or memory
-    if (gapFill > 0.0 || memOn > 0.0)
+    if (gapFill > 0.0)
     {
         // Judged from the whole edge, not a few pixels of it: the depth on
         // the near side and the far side within one shift's reach.
@@ -736,40 +702,7 @@ float4 PSStereo(VSOut i) : SV_Target
         // Gaps only open on the side of an object where this eye sees behind it.
         float side = (dir == -eyeSign) ? 1.0 : 0.0;
 
-        // Background memory first: the real background, seen there in an
-        // earlier frame (before the object moved over it, or the camera
-        // moved). Anywhere on the wall except the object itself, but in its
-        // middle only where the picture is clearly being stretched (a soft
-        // edge like an ear maps about one to one and is kept).
-        if (memOn > 0.0)
-        {
-            float stretched = max(1.0 - smoothstep(0.4, 0.8, advance), smoothstep(0.92, 0.96, f));
-            float wm = smoothstep(4.0, 8.0, gapPx) * smoothstep(0.0, 0.05, f) * (1.0 - smoothstep(0.95, 1.0, f)) * side * stretched;
-            if (wm > 0.0)
-            {
-                float2 ub = float2(uv.x - eyeSign * s * (nFar - convergence), uv.y);   // the background point behind this pixel
-                // Unblended: at an edge in the memory (a spot remembered far, the
-                // next near), a blend would pass the depth check below with a
-                // mix of both colours.
-                float4 m = memTex.SampleLevel(pointClamp, ub, 0);
-                float mk = memConf.SampleLevel(pointClamp, ub, 0);
-                float valid = mk * (1.0 - smoothstep(0.05, 0.12, abs(m.a - nFar)));
-                // Only what's hidden now: the spot behind this pixel has to be
-                // covered by something nearer in this frame. If it's in plain
-                // view, the memory only holds what the picture already shows
-                // there (a nearby copy, wrong where several depths meet, like a
-                // post in front of an arm in front of a window): stretching
-                // looks better then.
-                float nNowUb = depthTex.SampleLevel(pointClamp, ub, 0);
-                valid *= smoothstep(0.05, 0.12, nNowUb - nFar);
-                float a = wm * valid;
-                col = lerp(col, m.rgb, a);
-                filled = a;
-                if (a > 0.5) cpos = ub;
-            }
-        }
-
-        // Then (if on) mirrored gap fill for what memory didn't cover: only
+        // Mirrored gap fill (if on): only
         // real gaps, and only the lower part of the wall (higher up is
         // usually softly-edged content such as an ear).
         float w = smoothstep(4.0, 8.0, gapPx) * smoothstep(0.05, 0.12, f) * (1.0 - smoothstep(0.55, 0.7, f)) * gapFill * side

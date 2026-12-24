@@ -100,7 +100,6 @@ Check with **Ctrl+Alt+D** (depth view): near things should be white, far things 
 | Ctrl+Alt+M | Depth follows movement (motion compensation) on/off (two tones = on, one = off) |
 | Ctrl+Alt+G | Fill gaps behind objects on/off (two tones = on, one = off) |
 | Ctrl+Alt+V | Show only the shifted eye, flat, for tuning (two tones = on, one = off) |
-| Ctrl+Alt+R | Background memory for gaps on/off (two tones = on, one = off) |
 | Ctrl+Alt+PgUp / PgDn | game depth: more depth up close / in the distance |
 | Ctrl+Alt+Q | quit StereoForge |
 
@@ -177,15 +176,15 @@ It won't for games with anti-cheat.
   pixel covers (each eye is half the screen's width on the Odyssey), so fine detail doesn't shimmer.
 - **Show only the shifted eye** (tray menu > Dominant eye): both eyes show the shifted eye, flat, so you can
   judge it while moving the sliders.
-- **Background memory** (tray menu > Remember the background for gaps behind objects, `gap_memory`, off by
-  default, experimental, Ctrl+Alt+R): the shifted eye sees slightly behind objects, where the flat picture shows nothing.
-  StereoForge remembers the background from earlier frames (before a person moved over it, or the camera
-  moved, following the camera's motion) and shows that real background in those gaps instead of
-  stretching the edge. Where nothing was ever seen (someone standing still), the edge is still stretched.
-  Softly-edged things like ears and hair fringes are kept. Not used with the game's own depth.
-  (Before v54 its textures never reached the eyes, so it had no effect. Now that it works, it can paste
-  remembered background through things where several depths meet, like a post in front of an arm in
-  front of a window, so it's off by default.)
+- **Modes** (tray menu, `mode`): which extras are on.
+  - **Game mode**: fastest. Close-up depth, soft hair edges and real-world depth off; steadier edges and
+    motion compensation on; the depth model at most 30 times a second (motion compensation keeps depth on
+    moving things in between).
+  - **Video mode**: best picture. All of those on, and the depth model as often as it can.
+  - **Auto mode** (default): video mode for browsers and video players (Chrome, Edge, Firefox, Opera, Brave,
+    Vivaldi, VLC, MPC-HC/BE, mpv, PotPlayer, Kodi and others), game mode for everything else, chosen each
+    time 3D starts.
+  - **Custom**: what you get once you switch one of those extras yourself; they stay as you set them.
 - **Real-world depth** (tray menu > Real-world depth, `real_depth`, off by default; AI depth only): the
   fast depth models only know "nearer or farther", so every scene gets the same amount of depth, and a
   close-up that really spans a few centimetres ends up as deep as a whole landscape. With this on, a metric
@@ -203,10 +202,10 @@ It won't for games with anti-cheat.
   has one depth, so a strand of hair (partly hair, partly the background seen through it) moves as one
   piece and drags its old background colour along, a grainy fringe around hair in the shifted eye. A
   matting model (MODNet, 26 MB, Apache-2.0, downloaded from the tray menu and checked by SHA-256) finds
-  how much of each pixel is a person. On the side where an eye sees a person move over the background,
-  the person's soft rim moves with them (by how much of it is the person) and its background part is
-  swapped for the background really behind it there. On the other side what's behind it was hidden
-  behind the person, so it's left as it was. It runs on every third depth map (`soft_every`), and is moved
+  how much of each pixel is a person. The person's soft rim (hair) moves with them, by how much of it is
+  the person, on both sides (left at the background's depth it stays behind, detached). On the side where
+  an eye sees the person move over the background, its background part is also swapped for the
+  background really behind it there; on the other side what's behind it was hidden behind the person. It runs on every third depth map (`soft_every`), and is moved
   with the picture in between. If `models\modnet_fp16.onnx` is there (a half-precision copy: the same
   mattes, 99.8% the same outlines in tests, and much less graphics time on most cards) it's used instead. It does nothing for animal fur, and is weaker on small, far-off
   figures.

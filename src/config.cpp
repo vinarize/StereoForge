@@ -142,8 +142,9 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"hud_depth")    hudDepth = ToFloat(val, hudDepth);
     else if (key == L"ghost_reduction") ghostReduce = ToFloat(val, ghostReduce);
     else if (key == L"motion_comp") motionComp = ToBool(val);
-    else if (key == L"gap_memory") gapMemory = ToBool(val);
+    else if (key == L"gap_memory") {}   // background memory: removed in v55
     else if (key == L"steady_edges") steadyEdges = ToBool(val);
+    else if (key == L"mode") mode = val == L"game" ? 1 : val == L"video" ? 2 : val == L"auto" ? 3 : 0;
     else if (key == L"real_depth") realDepth = ToBool(val);
     else if (key == L"crop_pass") cropPass = ToBool(val);
     else if (key == L"soft_edges") softEdges = ToBool(val);
@@ -206,8 +207,8 @@ std::wstring Config::Get(const std::wstring& key) const
     if (key == L"ghost_reduction") return f(ghostReduce, L"%.2f");
     if (key == L"sbs_layout")   return sbsTab ? L"tab" : L"sbs";
     if (key == L"motion_comp")  return motionComp ? L"true" : L"false";
-    if (key == L"gap_memory")   return gapMemory ? L"true" : L"false";
     if (key == L"steady_edges") return steadyEdges ? L"true" : L"false";
+    if (key == L"mode")         return mode == 1 ? L"game" : mode == 2 ? L"video" : mode == 3 ? L"auto" : L"custom";
     if (key == L"real_depth")   return realDepth ? L"true" : L"false";
     if (key == L"crop_pass")    return cropPass ? L"true" : L"false";
     if (key == L"soft_edges")   return softEdges ? L"true" : L"false";
@@ -222,7 +223,7 @@ const std::vector<std::wstring>& Config::ProfileKeys()
         L"edge_sigma", L"steps", L"depth_max_rate", L"render_scale", L"swap_eyes", L"sbs", L"game_depth",
         L"keyboard_hook", L"game_depth_scale", L"game_depth_smoothing", L"gun_pop", L"gun_range",
         L"near_range", L"flat_top", L"flat_bottom", L"flat_rects", L"dominant_eye", L"edge_fade", L"hud_depth",
-        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"edge_smooth", L"motion_comp", L"gap_memory", L"real_depth", L"roundness", L"crop_pass", L"steady_edges", L"soft_edges" };
+        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"edge_smooth", L"motion_comp", L"real_depth", L"roundness", L"crop_pass", L"steady_edges", L"soft_edges", L"mode" };
     return keys;
 }
 
@@ -486,13 +487,15 @@ bool Config::Save(const std::wstring& path) const
         "# AI depth follows movement: each new depth map is moved to where things are in the picture now,\n"
         "# so depth doesn't trail behind moving people and objects (no added delay; games and videos).\n"
         "motion_comp = %s\n"
-        "# AI depth: gaps behind objects show the real background, remembered from earlier frames (before\n"
-        "# the object moved over it, or the camera moved). Where nothing was seen, the edge is stretched.\n"
-        "gap_memory = %s\n"
         "# Steadier edges (AI depth): the depth model's edges wobble a little from frame to frame even when\n"
         "# nothing moves, which the shifted eye shows as shimmering outlines. Where the picture hasn't changed,\n"
         "# small depth changes are followed slowly; real changes go straight through.\n"
         "steady_edges = %s\n"
+        "# Mode: game (fastest: close-up depth, soft hair edges and real-world depth off, depth model\n"
+        "# at most 30 times a second), video (best picture: all of them on, depth model as often as it\n"
+        "# can), auto (video for browsers and video players, game for everything else, chosen when 3D\n"
+        "# starts) or custom (as set one by one).\n"
+        "mode = %s\n"
         "# Real-world depth (AI depth): a metric depth model, run every real_depth_every seconds, measures\n"
         "# how deep each scene really is, so a close-up face and a wide landscape each get the right amount\n"
         "# of depth. strength is then the most depth allowed, convergence still picks what's at the screen.\n"
@@ -524,7 +527,7 @@ bool Config::Save(const std::wstring& path) const
         Narrow(windowTitle).c_str(), b(autoStart), Narrow(depthModel).c_str(), v3Size, depthWidth, depthSquare, Narrow(depthNorm).c_str(), Narrow(depthOutput).c_str(),
         strength, convergence, depthCurve, temporal, edgeSigma, steps, depthMaxRate, renderScale, b(swapEyes), Narrow(output).c_str(), b(keyboardHook), b(gameDepth), Narrow(sbsGames).c_str(), gameDepthScale, gameDepthSmoothing, gunPop, gunRange,
         nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, Narrow(srPath).c_str(), b(showStats),
-        dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeGrow, edgeSmooth, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs", b(motionComp), b(gapMemory), b(steadyEdges),
+        dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeGrow, edgeSmooth, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs", b(motionComp), b(steadyEdges), mode == 1 ? "game" : mode == 2 ? "video" : mode == 3 ? "auto" : "custom",
         b(realDepth), Narrow(realDepthModel).c_str(), roundness, ipdMm, screenWidthMm, realDepthEvery,
         b(cropPass), cropSize, cropEvery, b(softEdges), softEvery,
         idleUnloadMinutes, gpuIndex);
@@ -553,4 +556,17 @@ bool Config::Save(const std::wstring& path) const
         return false;
     }
     return true;
+}
+
+void Config::ApplyMode(bool video)
+{
+    // Game: what costs a lot of graphics time off, and the depth model capped
+    // (motion compensation keeps depth on moving things in between). Video:
+    // everything for the best picture.
+    realDepth   = video;
+    cropPass    = video;
+    softEdges   = video;
+    steadyEdges = true;
+    motionComp  = true;
+    depthMaxRate = video ? 0 : 30;
 }

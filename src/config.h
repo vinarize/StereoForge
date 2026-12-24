@@ -6,6 +6,8 @@
 
 struct Config
 {
+    // Puts a mode's extras into these settings (game: false, video: true).
+    void ApplyMode(bool video);
     // Which window to turn into 3D automatically (part of its title, any case).
     std::wstring windowTitle = L"Phantom Blade";
     bool  autoStart   = true;     // start 3D as soon as that window appears
@@ -79,8 +81,11 @@ struct Config
     float ghostReduce = 0.0f;  // 0..1: softer blacks and highlights, less ghosting between the eyes
     bool  sbsTab = false;      // side-by-side pass-through input is top-and-bottom instead
     bool  motionComp = true;   // AI depth follows motion in the picture (no delay)
+    // Mode: which extras are on. 0 custom (as set one by one), 1 game (fastest: the extras
+    // that cost a lot of graphics time off), 2 video (best picture: all of them), 3 auto
+    // (video for browsers and video players, game for everything else).
+    int   mode = 3;
     bool  steadyEdges = true;  // small frame-to-frame wobbles of the depth smoothed out where the picture hasn't changed
-    bool  gapMemory = false;   // (off: where several depths meet it can paste remembered background through things; experimental)    // gaps behind objects show background remembered from earlier frames
     // Real-world depth: a metric depth model, run every second or two, sets how much
     // depth each scene gets from how deep it really is (AI depth only).
     bool  realDepth = false;

@@ -48,7 +48,7 @@ namespace
     enum : int
     {
         HK_TOGGLE = 1, HK_DEPTH_UP, HK_DEPTH_DOWN, HK_POP_MORE, HK_POP_LESS,
-        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS, HK_SAVE_FRAME, HK_TEST, HK_AB, HK_MOTION, HK_GAP, HK_PREVIEW, HK_MEMORY,
+        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS, HK_SAVE_FRAME, HK_TEST, HK_AB, HK_MOTION, HK_GAP, HK_PREVIEW,
     };
     enum : UINT
     {
@@ -66,7 +66,7 @@ namespace
         ID_PROF_EXP_FIRST = 1300,   // + index into g.profMenu
         ID_PROF_IMPORT = 1299,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
-        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_GAP_MEMORY, ID_REAL_DEPTH, ID_CROP_PASS, ID_STEADY, ID_SOFT_EDGES,
+        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_REAL_DEPTH, ID_CROP_PASS, ID_STEADY, ID_SOFT_EDGES, ID_MODE_GAME, ID_MODE_VIDEO, ID_MODE_AUTO, ID_MODE_CUSTOM,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -295,6 +295,21 @@ namespace
         return false;
     }
 
+    // Auto mode: is this a browser or a video player (video mode) rather than a game?
+    bool IsVideoProgram(HWND h)
+    {
+        std::wstring exe = ExeName(h);
+        for (auto& c : exe) c = (wchar_t)towlower(c);
+        if (exe.empty()) return false;
+        static const wchar_t* video[] = {
+            L"chrome.exe", L"msedge.exe", L"firefox.exe", L"opera.exe", L"opera_gx.exe", L"brave.exe", L"vivaldi.exe",
+            L"vlc.exe", L"mpc-hc.exe", L"mpc-hc64.exe", L"mpc-be.exe", L"mpc-be64.exe", L"mpv.exe", L"kodi.exe",
+            L"potplayer.exe", L"potplayer64.exe", L"potplayermini.exe", L"potplayermini64.exe", L"wmplayer.exe",
+            L"video.ui.exe", L"microsoft.media.player.exe", L"plex.exe", L"plex htpc.exe", L"stremio.exe", L"smplayer.exe" };
+        for (const wchar_t* v : video) if (exe == v) return true;
+        return false;
+    }
+
     std::wstring ExePath(HWND h)
     {
         DWORD pid = 0;
@@ -447,6 +462,8 @@ namespace
     }
 
     void UseSettingsFor(const std::wstring& exe);
+    bool g_modeVideo = false;
+    HWND g_modeTarget = nullptr;   // the window 3D is starting on (before g.target is set)
     void SetKeyboardHook(bool on);
 
     // keepSettings: 3D is only moving or restarting, so the game's own
@@ -558,6 +575,7 @@ namespace
         g.warnedNoFrames = false;
         // This game's own settings, if it has some.
         const std::wstring exe = IsNotAGame(target) ? std::wstring() : ExeName(target);
+        g_modeTarget = target;
         UseSettingsFor(exe);
         // Anti-cheat often objects to a low-level keyboard hook: leave it off
         // while this game is on (the tray menu still works).
@@ -1167,6 +1185,16 @@ namespace
         Notify(added == 1 ? L"Imported settings for " + last + L"." : L"Imported settings for " + std::to_wstring(added) + L" games.");
     }
 
+    // The mode's extras (game, video, or auto by the program 3D is on). Custom: as set.
+    void ApplyModeExtras()
+    {
+        if (g.cfg.mode == 0) return;
+        const HWND t = g.active ? g.target : g_modeTarget;
+        const bool video = g.cfg.mode == 2 || (g.cfg.mode == 3 && t && IsVideoProgram(t));
+        g.cfg.ApplyMode(video);
+        g_modeVideo = video;
+    }
+
     void UseSettingsFor(const std::wstring& exe)
     {
         const Config old = g.cfg;
@@ -1180,6 +1208,7 @@ namespace
         g.cfg = next;
         if (g.profile != was)
             Log(g.profile.empty() ? "Settings: the main ones" : "Settings: %s's own", Narrow(g.profile).c_str());
+        ApplyModeExtras();
         SettingsChanged(old);
     }
 
@@ -1245,6 +1274,7 @@ namespace
             break;
         }
         if (!have(g.cfg.depthModel.c_str()) && g.cfg.depthModel != L"v2") g.cfg.depthModel = L"v2";
+        g.cfg.mode = 0;   // the preset sets the depth rate: custom
         SaveSettings();
         SettingsChanged(old);
         Notify(std::wstring(name) + L": " + g.modelLabel +
@@ -1571,8 +1601,6 @@ namespace
         else
             AppendMenuW(m, MF_STRING | (g.sbsNext ? MF_CHECKED : 0), ID_SBS, L"The next window I start is side-by-side 3D (game or video)");
         AppendMenuW(m, MF_STRING | (g.cfg.sbsTab ? MF_CHECKED : 0), ID_SBS_TAB, L"...that 3D is top-and-bottom, not side by side");
-        AppendMenuW(m, MF_STRING | (g.cfg.gapMemory ? MF_CHECKED : 0), ID_GAP_MEMORY,
-                    L"Remember the background for gaps behind objects (experimental)");
         AppendMenuW(m, MF_STRING | (g.cfg.steadyEdges ? MF_CHECKED : 0), ID_STEADY,
                     L"Steadier edges (no shimmering outlines)");
         {
@@ -1582,6 +1610,10 @@ namespace
             else if (!FileExists(MetricModelPath())) label += L" (download...)";
             AppendMenuW(m, MF_STRING | (g.cfg.realDepth ? MF_CHECKED : 0), ID_REAL_DEPTH, label.c_str());
         }
+        AppendMenuW(m, MF_STRING | (g.cfg.mode == 1 ? MF_CHECKED : 0), ID_MODE_GAME, L"Game mode (fastest: the costly extras off)");
+        AppendMenuW(m, MF_STRING | (g.cfg.mode == 2 ? MF_CHECKED : 0), ID_MODE_VIDEO, L"Video mode (best picture: all the extras on)");
+        AppendMenuW(m, MF_STRING | (g.cfg.mode == 3 ? MF_CHECKED : 0), ID_MODE_AUTO, L"Auto mode (video for browsers and players, game for the rest)");
+        AppendMenuW(m, MF_STRING | (g.cfg.mode == 0 ? MF_CHECKED : 0), ID_MODE_CUSTOM, L"Custom (the extras as set below)");
         {
             std::wstring label = L"Soft hair edges (people; runs a matting model: costs GPU time)";
             if (g.download.Busy() && g.downloadKey == L"modnet")
@@ -1787,10 +1819,26 @@ namespace
                     ? L"Showing only the shifted eye, flat in both eyes: judge its quality while you move the sliders. Same item to go back to 3D."
                     : L"Back to 3D.");
             }
+            else if (id == ID_MODE_GAME || id == ID_MODE_VIDEO || id == ID_MODE_AUTO || id == ID_MODE_CUSTOM)
+            {
+                const Config old = g.cfg;
+                g.cfg.mode = id == ID_MODE_GAME ? 1 : id == ID_MODE_VIDEO ? 2 : id == ID_MODE_AUTO ? 3 : 0;
+                ApplyModeExtras();
+                SaveSettings();
+                SettingsChanged(old);
+                if ((g.cfg.softEdges && !FileExists(MatteModelPath())) ) OfferMatteDownload();
+                else if (g.cfg.realDepth && !FileExists(MetricModelPath())) OfferMetricDownload();
+                Notify(g.cfg.mode == 1 ? L"Game mode: close-up depth, soft hair edges and real-world depth off, depth model at most 30 times a second."
+                     : g.cfg.mode == 2 ? L"Video mode: close-up depth, soft hair edges and real-world depth on, depth model as often as it can."
+                     : g.cfg.mode == 3 ? (std::wstring(L"Auto mode: video mode for browsers and video players, game mode for everything else.") +
+                                          (g.active ? (g_modeVideo ? L" (Video mode now.)" : L" (Game mode now.)") : L""))
+                     : L"Custom: the extras stay as you set them.");
+            }
             else if (id == ID_SOFT_EDGES)
             {
                 const Config old = g.cfg;
                 g.cfg.softEdges = !g.cfg.softEdges;
+                g.cfg.mode = 0;   // set by hand: custom
                 g.warnedNoMatte = false;
                 SaveSettings();
                 SettingsChanged(old);
@@ -1801,6 +1849,7 @@ namespace
             else if (id == ID_STEADY)
             {
                 g.cfg.steadyEdges = !g.cfg.steadyEdges;
+                g.cfg.mode = 0;   // set by hand: custom
                 SaveSettings();
                 Notify(g.cfg.steadyEdges ? L"Steadier edges on." : L"Steadier edges off.");
             }
@@ -1808,6 +1857,7 @@ namespace
             {
                 const Config old = g.cfg;
                 g.cfg.cropPass = !g.cfg.cropPass;
+                g.cfg.mode = 0;   // set by hand: custom
                 SaveSettings();
                 SettingsChanged(old);
                 Notify(g.cfg.cropPass ? L"Sharper close-up depth on: the depth model also runs on a crop around the subject (more GPU time)."
@@ -1817,19 +1867,13 @@ namespace
             {
                 const Config old = g.cfg;
                 g.cfg.realDepth = !g.cfg.realDepth;
+                g.cfg.mode = 0;   // set by hand: custom
                 g.warnedNoMetric = false;
                 SaveSettings();
                 SettingsChanged(old);
                 if (g.cfg.realDepth && !FileExists(MetricModelPath())) OfferMetricDownload();
                 else Notify(g.cfg.realDepth ? L"Real-world depth on: the depth now follows how deep each scene really is (from the next calibration, a second or two)."
                                             : L"Real-world depth off.");
-            }
-            else if (id == ID_GAP_MEMORY)
-            {
-                const Config old = g.cfg;
-                g.cfg.gapMemory = !g.cfg.gapMemory;
-                SaveSettings();
-                SettingsChanged(old);
             }
             else if (id == ID_GAP_FILL)
             {
@@ -1841,6 +1885,7 @@ namespace
             else if (id == ID_MOTION_COMP)
             {
                 g.cfg.motionComp = !g.cfg.motionComp;
+                g.cfg.mode = 0;   // set by hand: custom
                 SaveSettings();
             }
             else if (id == ID_SBS_TAB)
@@ -1924,6 +1969,7 @@ namespace
         {
             const Config old = g.cfg;
             g.cfg.motionComp = !g.cfg.motionComp;
+            g.cfg.mode = 0;
             SaveSettings(); SettingsChanged(old);
             Tones(g.cfg.motionComp ? 2 : 1);
             Log("Hotkey: depth follows movement %s", g.cfg.motionComp ? "on" : "off");
@@ -1936,15 +1982,6 @@ namespace
             SaveSettings(); SettingsChanged(old);
             Tones(g.cfg.gapFill > 0.0f ? 2 : 1);
             Log("Hotkey: gap fill %s", g.cfg.gapFill > 0.0f ? "on" : "off (stretch)");
-            break;
-        }
-        case HK_MEMORY:
-        {
-            const Config old = g.cfg;
-            g.cfg.gapMemory = !g.cfg.gapMemory;
-            SaveSettings(); SettingsChanged(old);
-            Tones(g.cfg.gapMemory ? 2 : 1);
-            Log("Hotkey: background memory %s", g.cfg.gapMemory ? "on" : "off");
             break;
         }
         case HK_PREVIEW:
@@ -2025,7 +2062,6 @@ namespace
             { HK_MOTION,     MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'M',      "Ctrl+Alt+M" },
             { HK_GAP,        MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G',      "Ctrl+Alt+G" },
             { HK_PREVIEW,    MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V',      "Ctrl+Alt+V" },
-            { HK_MEMORY,     MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'R',      "Ctrl+Alt+R" },
     };
 
     // Some games (DOOM: The Dark Ages among them) switch off other programs'
@@ -2527,7 +2563,8 @@ namespace
                     L"3D: depth %.2f%%, pop-out %.0f%%, close-up %.0f%%\n"
                     L"Eyes:    %ls\n"
                     L"Depth follows movement: %ls\n"
-                    L"Background memory: %ls\n"
+
+                    L"Mode:    %ls\n"
                     L"Steadier edges: %ls\n"
                     L"Soft hair edges: %ls\n"
                     L"Real-world depth: %ls\n"
@@ -2540,7 +2577,7 @@ namespace
                     g.cfg.strength * 100.0f, (1.0f - g.cfg.convergence) * 100.0f, g.cfg.gunPop * 100.0f,
                     eyesLine,
                     g.renderer.MotionCompActive() ? L"on" : !g.cfg.motionComp ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth",
-                    g.renderer.MemoryActive() ? L"on" : !g.cfg.gapMemory ? L"off" : g.gameDepth.Live() ? L"off (game depth)" : L"waiting for depth",
+                    g.cfg.mode == 1 ? L"game" : g.cfg.mode == 2 ? L"video" : g.cfg.mode == 3 ? (g_modeVideo ? L"auto (video now)" : L"auto (game now)") : L"custom",
                     g.renderer.SteadyActive() ? L"on" : !g.cfg.steadyEdges ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth",
                     softLine,
                     realLine, cropLine, gpuLine);
@@ -2709,7 +2746,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v54 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v55 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
