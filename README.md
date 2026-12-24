@@ -206,8 +206,9 @@ It won't for games with anti-cheat.
   how much of each pixel is a person. On the side where an eye sees a person move over the background,
   the person's soft rim moves with them (by how much of it is the person) and its background part is
   swapped for the background really behind it there. On the other side what's behind it was hidden
-  behind the person, so it's left as it was. It runs on every second depth map (`soft_every`), a few
-  milliseconds of graphics time per run. It does nothing for animal fur, and is weaker on small, far-off
+  behind the person, so it's left as it was. It runs on every third depth map (`soft_every`), and is moved
+  with the picture in between. If `models\modnet_fp16.onnx` is there (a half-precision copy: the same
+  mattes, 99.8% the same outlines in tests, and much less graphics time on most cards) it's used instead. It does nothing for animal fur, and is weaker on small, far-off
   figures.
   It also keeps thin parts of people at the person's depth: the depth model fades a finger (a few of its
   pixels wide) toward the background, more toward the tip, so in the shifted eye fingers bent. Where the

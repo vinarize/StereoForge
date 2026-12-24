@@ -781,7 +781,13 @@ namespace
 
     // ---- Soft hair edges ----
 
-    std::wstring MatteModelPath() { return g.dir + L"\\models\\modnet.onnx"; }
+    // The half-precision copy if it's there (the same mattes, much less graphics time), else the download.
+    std::wstring MatteModelPath()
+    {
+        const std::wstring half = g.dir + L"\\models\\modnet_fp16.onnx";
+        if (FileExists(half)) return half;
+        return g.dir + L"\\models\\modnet.onnx";
+    }
 
     void OfferMatteDownload()
     {
@@ -829,7 +835,8 @@ namespace
         }
         g.matte.Prewarm(1024, 576);
         g.matteOn = true;
-        Log("Soft hair edges: on (MODNet, every %d depth map%s)", g.cfg.softEvery, g.cfg.softEvery == 1 ? "" : "s");
+        Log("Soft hair edges: on (%s, every %d depth map%s)", Narrow(path.substr(path.find_last_of(L'\\') + 1)).c_str(),
+            g.cfg.softEvery, g.cfg.softEvery == 1 ? "" : "s");
     }
 
     // ---- Real-world depth ----

@@ -97,7 +97,7 @@ struct Config
     // Soft hair edges: a matting model (MODNet) finds how much of each pixel is a person,
     // so hair moves with the person and shows the right background through it (people only).
     bool  softEdges = false;
-    int   softEvery = 2;           // the matte on every Nth depth map
+    int   softEvery = 3;           // the matte on every Nth depth map (moved with the picture in between)
     float outputWidthMm = 0.0f;    // (not saved) width of the 3D picture on the screen, set each frame
     float dominance = 0.8f;    // with a dominant eye: the other eye's share of the 3D shift (1 = all, 0.5 = even)
     float gapFill = 0.0f;      // 0..1: gaps behind objects filled from the background instead of stretched (off by default)
