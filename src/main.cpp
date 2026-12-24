@@ -38,6 +38,7 @@
 #include "download.h"
 #include "renderer.h"
 #include "metric.h"
+#include "gputimer.h"
 
 namespace
 {
@@ -92,6 +93,8 @@ namespace
         DepthEngine depth;
         MetricCalibrator metric;        // real-world depth: the metric model's calibration
         DepthEngine cropDepth;          // close-up depth: the same model again, on a crop
+        unsigned cropCount = 0;         // close-up depth results at the last stats update
+        GpuTimer weaveTimer;            // GPU time of the Leia weave
         std::wstring cropModel;         // what cropDepth is running (empty: stopped)
         std::wstring depthModelPath;    // the main model, for starting cropDepth the same way
         DepthNorm depthNormUsed = DepthNorm::ImageNet;
@@ -2038,6 +2041,7 @@ namespace
         }
         g.renderer.SetMetric(&g.metric);
         g.renderer.SetCropEngine(&g.cropDepth);
+        g.weaveTimer.Init(g.renderer.Device());
         g.cropDepth.Stop(); g.cropModel.clear();
         StartDepth();   // the AI model's GPU session went with it
         g.metric.Stop();
@@ -2085,7 +2089,10 @@ namespace
             LARGE_INTEGER t0, t1, qf;
             QueryPerformanceFrequency(&qf);
             QueryPerformanceCounter(&t0);
+            g.weaveTimer.Begin(g.renderer.Context());
             const bool shown = g.sr.Present(area, g.renderer.Output(), g.renderer.OutputSrv(), g.renderer.EyeWidth() * 2, g.renderer.EyeHeight());
+            g.weaveTimer.Mark(g.renderer.Context(), 0);
+            g.weaveTimer.End(g.renderer.Context());
             g.vsyncOwed = !shown;
             QueryPerformanceCounter(&t1);
             g.msShow += 1000.0 * double(t1.QuadPart - t0.QuadPart) / double(qf.QuadPart);
@@ -2271,6 +2278,21 @@ namespace
             g.fps = g.frames / secs;
             const float depthRate = (results - g.depthCount) / secs;
             g.depthCount = results;
+            const unsigned cropResults = g.cropDepth.Results();
+            const float cropRate = g.cfg.cropPass && !g.cropModel.empty() ? (cropResults - g.cropCount) / secs : 0.0f;
+            g.cropCount = cropResults;
+            // GPU time: StereoForge's own stages (timestamps), the weave, and the
+            // models (their run time, on the same card).
+            GpuTimer& gt = g.renderer.Timer();
+            gt.Poll(g.renderer.Context());
+            g.weaveTimer.Poll(g.renderer.Context());
+            const bool aiDepth = !g.sbs && !g.gameDepth.Live();
+            const float gFrame = gt.Have() ? gt.TotalMs() * gt.PerSecond() : 0.0f;          // ms of GPU per second
+            const float gWeave = g.weaveTimer.Have() ? g.weaveTimer.TotalMs() * g.weaveTimer.PerSecond() : 0.0f;
+            const float gDepth = aiDepth ? (float)g.depth.AverageMs() * depthRate : 0.0f;
+            const float gCrop = aiDepth ? (float)g.cropDepth.AverageMs() * cropRate : 0.0f;
+            const float gMetric = aiDepth && g.metric.Running() && g.metric.Have() ? (float)g.metric.MetricMs() / g.cfg.realDepthEvery : 0.0f;
+            const float gAll = gFrame + gWeave + gDepth + gCrop + gMetric;
             const double perRender = g.frames ? g.msRender / g.frames : 0, perShow = g.weaves ? g.msShow / g.weaves : 0;
             const float weaveRate = g.weaves / secs;
             g.msRender = g.msShow = 0;
@@ -2283,10 +2305,38 @@ namespace
                 if (g.sbs) Log("%.0f fps, the game's own side-by-side 3D", g.fps);
                 else if (g.gameDepth.Live()) Log("%.0f fps, game depth", g.fps);
                 else Log("%.0f fps, depth %.0f updates/s, depth model %.1f ms", g.fps, depthRate, g.depth.AverageMs());
+                if (gt.Have())
+                    Log("  GPU: about %.0f%% of the card - frame %.2f ms x %.0f/s (shrink %.2f, depth in %.2f, edges %.2f + %.2f, memory %.2f, eyes %.2f), "
+                        "weave %.2f ms, depth model %.0f%%, close-up %.0f%%, real-world %.0f%%",
+                        gAll / 10.0f, gt.TotalMs(), gt.PerSecond(), gt.Ms(Renderer::GT_SHRINK), gt.Ms(Renderer::GT_DEPTHIN),
+                        gt.Ms(Renderer::GT_UPSAMPLE), gt.Ms(Renderer::GT_EDGES), gt.Ms(Renderer::GT_MEMORY), gt.Ms(Renderer::GT_EYES),
+                        g.weaveTimer.TotalMs(), gDepth / 10.0f, gCrop / 10.0f, gMetric / 10.0f);
             }
             if (g.stats.Visible())
             {
-                wchar_t t[1200], outLine[200];
+                wchar_t t[2000], outLine[200], gpuLine[600];
+                if (!gt.Have()) wcscpy_s(gpuLine, L"measuring...");
+                else
+                {
+                    wchar_t models[200] = L"";
+                    if (aiDepth)
+                    {
+                        swprintf_s(models, L"\n  depth model %.1f ms x %.0f/s = %.0f%%", g.depth.AverageMs(), depthRate, gDepth / 10.0f);
+                        if (gCrop > 0.0f)
+                            swprintf_s(models + wcslen(models), 200 - wcslen(models), L", close-up %.0f%%", gCrop / 10.0f);
+                        if (gMetric > 0.0f)
+                            swprintf_s(models + wcslen(models), 200 - wcslen(models), L", real-world %.0f%%", gMetric / 10.0f);
+                    }
+                    swprintf_s(gpuLine,
+                        L"about %.0f%% of the card's time\n"
+                        L"  frame %.2f ms x %.0f/s = %.0f%%: shrink %.2f, depth in %.2f,\n"
+                        L"  edges %.2f + %.2f, memory %.2f, 3D eyes %.2f\n"
+                        L"  Leia weave %.2f ms x %.0f/s = %.0f%%%ls",
+                        gAll / 10.0f, gt.TotalMs(), gt.PerSecond(), gFrame / 10.0f,
+                        gt.Ms(Renderer::GT_SHRINK), gt.Ms(Renderer::GT_DEPTHIN), gt.Ms(Renderer::GT_UPSAMPLE), gt.Ms(Renderer::GT_EDGES),
+                        gt.Ms(Renderer::GT_MEMORY), gt.Ms(Renderer::GT_EYES),
+                        g.weaveTimer.TotalMs(), g.weaveTimer.PerSecond(), gWeave / 10.0f, models);
+                }
                 if (g.direct)
                     swprintf_s(outLine, L"built-in, %u x %u per eye\n         woven %.0f times/s, %.1f ms each%ls",
                                g.renderer.EyeWidth(), g.renderer.EyeHeight(), weaveRate, perShow,
@@ -2344,7 +2394,8 @@ namespace
                     L"Depth follows movement: %ls\n"
                     L"Background memory: %ls\n"
                     L"Real-world depth: %ls\n"
-                    L"Close-up depth: %ls",
+                    L"Close-up depth: %ls\n"
+                    L"GPU: %ls",
                     WindowTitle(g.target).substr(0, 44).c_str(),
                     exe.c_str(), g.profile.empty() ? L" (main settings)" : L" (its own settings)",
                     g.fps, depthLine.c_str(), perRender,
@@ -2353,7 +2404,7 @@ namespace
                     eyesLine,
                     g.renderer.MotionCompActive() ? L"on" : !g.cfg.motionComp ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth",
                     g.renderer.MemoryActive() ? L"on" : !g.cfg.gapMemory ? L"off" : g.gameDepth.Live() ? L"off (game depth)" : L"waiting for depth",
-                    realLine, cropLine);
+                    realLine, cropLine, gpuLine);
                 g.stats.SetText(t);
             }
             UpdateTooltip();
@@ -2519,7 +2570,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v51 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v52 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
@@ -2572,6 +2623,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
     g.renderer.SetMetric(&g.metric);
     g.renderer.SetCropEngine(&g.cropDepth);
+    g.weaveTimer.Init(g.renderer.Device());
     if (StartDepth())
         Notify(L"Running on " + g.renderer.AdapterName() + L" with " + g.modelLabel +
                L".\nStart the game; 3D starts by itself, or press Ctrl+Alt+3 on the game.");

@@ -196,6 +196,13 @@ It won't for games with anti-cheat.
   no head tracking is needed. Each calibration costs the graphics card about 50 milliseconds; the stats
   window shows when it last fitted, how well, and how much of the slider's depth the scene gets. The
   screen's width comes from Windows (`screen_width_mm` to set it yourself).
+- **GPU timers** (stats window, and the log every few seconds): how much of the graphics card's time
+  StereoForge takes, and where it goes: each stage of the frame (shrinking the picture for the depth
+  model, bringing the depth in with motion compensation, fitting it to the picture's edges, growing and
+  smoothing edges, background memory, drawing both eyes), the Leia weave, and the depth models (the main
+  one, close-up depth, real-world depth). The frame stages are measured on the GPU with Direct3D
+  timestamps; the models by how long each run takes. When a game keeps the card busy too, its work can
+  run in between, so under heavy load the figures are an upper bound.
 - **Sharper close-up depth** (tray menu, `crop_pass`, off by default; AI depth only): the depth model
   runs a second time on a crop around the nearest subject (`crop_size`, default half the picture's width
   and height), so ears, fingers and hair get about twice the depth detail. The crop follows what stands

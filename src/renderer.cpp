@@ -135,6 +135,7 @@ bool Renderer::Init(int gpuIndex)
     // The capture system hands frames over from its own threads.
     ComPtr<ID3D11Multithread> mt;
     if (SUCCEEDED(m_ctx.As(&mt))) mt->SetMultithreadProtected(TRUE);
+    m_gt.Init(m_dev.Get());
 
     // Low latency, and our few milliseconds of GPU work ahead of the game's in
     // the queue, so the 3D picture never waits behind a game frame (as Stereo
@@ -707,6 +708,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     if (!m_gameLive) m_havePrevGame = false;
     if (!m_vs || !EnsureSource(cw, ch)) return false;
 
+    m_gt.Begin(m_ctx.Get());
     D3D11_BOX box{ cropX, cropY, 0, cropX + cw, cropY + ch, 1 };
     m_ctx->CopySubresourceRegion(m_src.Get(), 0, 0, 0, 0, frame, 0, &box);
     const long long cur = m_srcNo++;
@@ -736,6 +738,8 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         m_ctx->PSSetShaderResources(0, 3, none);
         ID3D11RenderTargetView* noRtv = nullptr;
         m_ctx->OMSetRenderTargets(1, &noRtv, nullptr);
+        m_gt.Mark(m_ctx.Get(), GT_EYES);
+        m_gt.End(m_ctx.Get());
         m_ctx->Flush();
         return true;
     }
@@ -843,6 +847,8 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     // freezing the last depth map over a scene it no longer matches.
     if (depth.Failed() && !m_gameLive) m_haveDepth = false;
 
+    m_gt.Mark(m_ctx.Get(), GT_SHRINK);
+
     // 2. A new depth map?
     DepthResult r;
     if (!m_gameLive && depth.Take(r) && r.w > 0 && r.h > 0 && r.gw > 0 && r.gh > 0)
@@ -914,6 +920,8 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         m_mcActive = true;
     }
 
+    m_gt.Mark(m_ctx.Get(), GT_DEPTHIN);
+
     // 3. Refine the depth to the picture's edges (half the eye's resolution).
     if (m_haveDepth && !m_gameLive)
     {
@@ -927,6 +935,8 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
                                                m_cropDepthSrv.Get(), m_cropGuideSrv.Get(), m_mcActive ? m_guideSrv.Get() : nullptr };
         Draw(m_depthFullRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psUp.Get(), srvs, useCrop ? 11 : 3);
     }
+
+    m_gt.Mark(m_ctx.Get(), GT_UPSAMPLE);
 
     // 3b. AI depth: grow near edges a couple of pixels sideways. The model's
     // edges sit a pixel or two inside the picture's (and are soft), so an
@@ -950,6 +960,8 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         Draw(m_depthGrowRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psGrow.Get(), srvs, 2);
         stereoDepth = m_depthGrowSrv.Get();
     }
+
+    m_gt.Mark(m_ctx.Get(), GT_EDGES);
 
     // 3c. Background memory: remember what's behind things (see the shader).
     m_memActive = false;
@@ -986,8 +998,12 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         m_havePrevCur = true;
     }
 
+    m_gt.Mark(m_ctx.Get(), GT_MEMORY);
+
     // 4. Both eyes, side by side.
     DrawEyes(cfg, showDepth, stereoDepth, eyeW, eyeH);
+    m_gt.Mark(m_ctx.Get(), GT_EYES);
+    m_gt.End(m_ctx.Get());
 
     ID3D11ShaderResourceView* none[8] = {};
     m_ctx->PSSetShaderResources(0, 8, none);

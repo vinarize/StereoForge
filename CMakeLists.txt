@@ -39,6 +39,7 @@ add_executable(StereoForge WIN32
     src/download.cpp
     src/metric.cpp
     src/crop.cpp
+    src/gputimer.cpp
     src/app.rc       # the icon
 )
 

@@ -6,6 +6,7 @@ class MetricCalibrator;
 #include <vector>
 #include <cstdint>
 #include "crop.h"
+#include "gputimer.h"
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -89,6 +90,9 @@ public:
     void SetMetric(class MetricCalibrator* m) { m_metric = m; }
     // Close-up depth: the second depth engine (same model) for the crop pass (null: none).
     void SetCropEngine(DepthEngine* e) { m_cropEng = e; }
+    // GPU timers for the stats: the stages of a frame.
+    enum { GT_SHRINK, GT_DEPTHIN, GT_UPSAMPLE, GT_EDGES, GT_MEMORY, GT_EYES };
+    GpuTimer& Timer() { return m_gt; }
     // For the stats: is the close-up depth in use, its fit, the crop.
     bool CropActive() const { return m_cropWeight > 0.5f; }
     float CropAgreement() const { return m_cropCorr; }
@@ -114,6 +118,7 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     // the model's input, and a ring of copies the processor reads back a frame
     // or two later (so neither side ever waits for the other)
     static const int kRing = 3;
+    GpuTimer m_gt;
     // Close-up depth (crop pass)
     DepthEngine* m_cropEng = nullptr;
     ComPtr<ID3D11Texture2D> m_cropSmall, m_cropStaging[kRing];
