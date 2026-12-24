@@ -79,6 +79,7 @@ struct Config
     float ghostReduce = 0.0f;  // 0..1: softer blacks and highlights, less ghosting between the eyes
     bool  sbsTab = false;      // side-by-side pass-through input is top-and-bottom instead
     bool  motionComp = true;   // AI depth follows motion in the picture (no delay)
+    bool  steadyEdges = true;  // small frame-to-frame wobbles of the depth smoothed out where the picture hasn't changed
     bool  gapMemory = true;    // gaps behind objects show background remembered from earlier frames
     // Real-world depth: a metric depth model, run every second or two, sets how much
     // depth each scene gets from how deep it really is (AI depth only).

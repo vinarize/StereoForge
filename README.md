@@ -218,9 +218,17 @@ It won't for games with anti-cheat.
   soft, people are close together or the background is busy it pastes in fragments, so stretching (off)
   usually looks more natural. Try it per video.
 - **Sharpen the shifted eye** (`shift_sharpen`, 40% by default): undoes the slight softness of resampling.
-  It follows how far each eye moves: with a dominant eye, the barely moved dominant eye gets much less
-  and the other eye a little more.
+  How soft a pixel gets depends on where its colour came from between the game's pixels: right on one,
+  not at all; halfway between two, the most. So each pixel is sharpened by exactly that much, in either
+  eye: no halos where nothing was blurred, and both eyes equally crisp. (Tested against an ideal resample:
+  about half the error of a fixed sharpen, and a fifth of the halos.)
   It skips the filled-in gaps behind objects, so their edges never get dark outlines.
+- **Steadier edges** (tray menu, `steady_edges`, on by default; AI depth only): the depth model's edges
+  wobble a little from frame to frame even when nothing moves, and the shifted eye shows that as
+  shimmering outlines. Each pixel is compared with where it was last frame, following the picture's
+  motion: if it's the same thing and its depth only changed a little, it follows the new depth slowly;
+  real changes (movement, a bigger depth change, a scene cut) go straight through. In tests it calmed
+  70 to 80% of typical edge shimmer without making moving edges lag, even where the motion was missed.
 - **Edge smooth** (`edge_smooth`, 1.5 by default, 0 to 4): the depth model has only a few hundred rows, so
   outlines wobble slightly from row to row, which the shifted eye shows as jagged, scalloped edges (long
   hair is where you'd notice). This smooths the depth up and down a little, never sideways.

@@ -85,6 +85,8 @@ Texture2D        globalTex : register(t7);  // background memory: the camera's m
 Texture2D<float> cropDepthTex : register(t8); // close-up depth: the depth model's second run, on a crop around the subject
 Texture2D        cropGuideTex : register(t9); // close-up depth: the picture of that crop
 Texture2D        depthPicTex  : register(t10); // close-up depth with motion compensation: the main depth's own picture
+Texture2D<float> steadyPrevTex : register(t11); // steadier edges: last frame's (steadied) depth
+Texture2D        prevPicTex   : register(t12); // steadier edges: last frame's small picture
 
 struct VSOut
 {
@@ -458,6 +460,31 @@ MemOut PSMemUpdate(VSOut i)
     return o;
 }
 
+// ---------------------------------------------------------------------------
+// Steadier edges: the depth model's edges wobble a little from frame to frame
+// even when nothing moves, and the shifted eye shows that as shimmering
+// outlines. Each pixel is compared with where it was last frame (following
+// the picture's motion): if it's the same thing (same colour) and its depth
+// only changed a little, it follows the new depth slowly instead of jumping;
+// a real change (something moved, a bigger depth change, a scene cut) goes
+// straight through.
+//   t1 the new depth, t3 this frame's small picture, t4 its motion since
+//   the last one, t7 the camera motion and cut flag, t11 last frame's steady
+//   depth, t12 last frame's small picture.
+float PSSteady(VSOut i) : SV_Target
+{
+    float n = depthTex.SampleLevel(pointClamp, i.uv, 0);
+    if (globalTex.SampleLevel(pointClamp, float2(0.5, 0.5), 0).z > 0.5) return n;   // a cut
+    float2 puv = i.uv + BestMotion(i.uv, prevPicTex);
+    if (any(puv < 0.0) || any(puv > 1.0)) return n;
+    float p = steadyPrevTex.SampleLevel(pointClamp, puv, 0);
+    float3 cc = curTex.SampleLevel(linClamp, i.uv, 0).rgb;
+    float3 cp = prevPicTex.SampleLevel(linClamp, puv, 0).rgb;
+    float same = 1.0 - smoothstep(0.03, 0.08, length(cc - cp));
+    float hold = same * (1.0 - smoothstep(0.04, 0.12, abs(n - p)));   // tested: calms typical wobble, harmless if the motion was missed
+    return lerp(n, p, 0.75 * hold);   // held: a quarter of the way to the new depth each frame
+}
+
 float4 PSStereo(VSOut i) : SV_Target
 {
     float2 uv = i.uv;
@@ -623,13 +650,28 @@ float4 PSStereo(VSOut i) : SV_Target
         }
     }
 
-    // A light sharpen against the softening of sub-pixel resampling, matched
-    // to how far this eye moves: an even split gets the set amount, the
-    // barely shifted dominant eye much less (it stays close to the game's own
-    // picture), the other eye a little more (up to 1.4x at full dominance).
-    float sharpK = eyeScale <= 1.0 ? eyeScale * eyeScale : 1.0 + 0.4 * min(eyeScale - 1.0, 1.0);
-    // Not on gap fill: it's rebuilt background, and sharpening it against the
-    // object's bright edge next to it would push it to black (a dark outline).
+    // A light sharpen against the softening of resampling. How soft a pixel
+    // is depends on where its colour came from between the game's pixels:
+    // right on one, not at all; halfway between two, the most (the blend
+    // averages them). So it's sharpened by exactly that much, per pixel, in
+    // either eye: an unshifted or whole-pixel-shifted spot is left alone (no
+    // halos), a half-pixel one gets the full amount, and both eyes end up
+    // equally crisp. f is each tap's place between texels; 4f(1-f) is 0 on a
+    // texel and 1 halfway.
+    float sharpK = 0.0;
+    {
+        float sw0, sh0;
+        srcColor.GetDimensions(sw0, sh0);
+        int nx = foot.x * sw0 > 1.25 ? 2 : 1;
+        [unroll] for (int k = 0; k < 2; k++)
+            if (k < nx)
+            {
+                float tap = (cpos.x + ((k + 0.5) / nx - 0.5) * foot.x) * sw0 - 0.5;
+                float f = frac(tap);
+                sharpK += 4.0 * f * (1.0 - f);
+            }
+        sharpK *= 0.8 / nx;   // 0.8: the setting's 0.4 lands on the best amount found (0.3)
+    }
     sharpK *= 1.0 - filled;
     if (sharpen * sharpK > 0.0)
     {

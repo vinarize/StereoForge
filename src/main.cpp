@@ -66,7 +66,7 @@ namespace
         ID_PROF_EXP_FIRST = 1300,   // + index into g.profMenu
         ID_PROF_IMPORT = 1299,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
-        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_GAP_MEMORY, ID_REAL_DEPTH, ID_CROP_PASS,
+        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_GAP_MEMORY, ID_REAL_DEPTH, ID_CROP_PASS, ID_STEADY,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -1503,6 +1503,8 @@ namespace
         AppendMenuW(m, MF_STRING | (g.cfg.sbsTab ? MF_CHECKED : 0), ID_SBS_TAB, L"...that 3D is top-and-bottom, not side by side");
         AppendMenuW(m, MF_STRING | (g.cfg.gapMemory ? MF_CHECKED : 0), ID_GAP_MEMORY,
                     L"Remember the background for gaps behind objects");
+        AppendMenuW(m, MF_STRING | (g.cfg.steadyEdges ? MF_CHECKED : 0), ID_STEADY,
+                    L"Steadier edges (no shimmering outlines)");
         {
             std::wstring label = L"Real-world depth (each scene as deep as it really is)";
             if (g.download.Busy() && g.downloadKey == L"da3metric")
@@ -1707,6 +1709,12 @@ namespace
                 Notify(g.renderer.PreviewShifted()
                     ? L"Showing only the shifted eye, flat in both eyes: judge its quality while you move the sliders. Same item to go back to 3D."
                     : L"Back to 3D.");
+            }
+            else if (id == ID_STEADY)
+            {
+                g.cfg.steadyEdges = !g.cfg.steadyEdges;
+                SaveSettings();
+                Notify(g.cfg.steadyEdges ? L"Steadier edges on." : L"Steadier edges off.");
             }
             else if (id == ID_CROP_PASS)
             {
@@ -2410,6 +2418,7 @@ namespace
                     L"Eyes:    %ls\n"
                     L"Depth follows movement: %ls\n"
                     L"Background memory: %ls\n"
+                    L"Steadier edges: %ls\n"
                     L"Real-world depth: %ls\n"
                     L"Close-up depth: %ls\n"
                     L"GPU: %ls",
@@ -2421,6 +2430,7 @@ namespace
                     eyesLine,
                     g.renderer.MotionCompActive() ? L"on" : !g.cfg.motionComp ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth",
                     g.renderer.MemoryActive() ? L"on" : !g.cfg.gapMemory ? L"off" : g.gameDepth.Live() ? L"off (game depth)" : L"waiting for depth",
+                    g.renderer.SteadyActive() ? L"on" : !g.cfg.steadyEdges ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth",
                     realLine, cropLine, gpuLine);
                 g.stats.SetText(t);
             }
@@ -2587,7 +2597,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v52 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v53 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

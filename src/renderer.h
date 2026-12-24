@@ -79,7 +79,7 @@ private:
     std::wstring m_adapterName;
 
     ComPtr<ID3D11VertexShader> m_vs;
-    ComPtr<ID3D11PixelShader>  m_psDown, m_psUp, m_psStereo, m_psGame, m_psCopySbs, m_psGrow, m_psMotion, m_psWarp, m_psSmoothV, m_psMemUpdate, m_psGlobal;
+    ComPtr<ID3D11PixelShader>  m_psDown, m_psUp, m_psStereo, m_psGame, m_psCopySbs, m_psGrow, m_psMotion, m_psWarp, m_psSmoothV, m_psMemUpdate, m_psGlobal, m_psSteady;
     bool m_gameLive = false;
     float m_eyeScale = 1.0f;
     bool  m_previewShifted = false;   // both halves show the shifted eye (flat), for tuning
@@ -95,6 +95,7 @@ public:
     GpuTimer& Timer() { return m_gt; }
     // For the stats: is the close-up depth in use, its fit, the crop.
     bool CropActive() const { return m_cropWeight > 0.5f; }
+    bool SteadyActive() const { return m_steadyActive; }
     float CropAgreement() const { return m_cropCorr; }
     unsigned CropRejected() const { return m_cropRejected; }
     float RealDepthGain() const { return m_realGain; }   // last gain used (0: not in use)
@@ -183,6 +184,14 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     ComPtr<ID3D11ShaderResourceView> m_memSrv[2], m_memKSrv[2];
     UINT m_memW = 0, m_memH = 0;
     int  m_memIdx = 0;
+    // Steadier edges
+    ComPtr<ID3D11Texture2D> m_steady[2];
+    ComPtr<ID3D11RenderTargetView> m_steadyRtv[2];
+    ComPtr<ID3D11ShaderResourceView> m_steadySrv[2];
+    UINT m_steadyW = 0, m_steadyH = 0;
+    int m_steadyIdx = 0;
+    bool m_haveSteady = false, m_steadyActive = false;
+    bool EnsureSteady();
     bool m_memActive = false;
     ID3D11RenderTargetView* m_secondRtv = nullptr;   // a second target for the next Draw (memory update)
     LARGE_INTEGER m_lastFeed{};      // when the depth engine was last fed

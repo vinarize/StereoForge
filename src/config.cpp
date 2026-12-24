@@ -143,6 +143,7 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"ghost_reduction") ghostReduce = ToFloat(val, ghostReduce);
     else if (key == L"motion_comp") motionComp = ToBool(val);
     else if (key == L"gap_memory") gapMemory = ToBool(val);
+    else if (key == L"steady_edges") steadyEdges = ToBool(val);
     else if (key == L"real_depth") realDepth = ToBool(val);
     else if (key == L"crop_pass") cropPass = ToBool(val);
     else if (key == L"crop_size") cropSize = ToFloat(val, cropSize);
@@ -204,6 +205,7 @@ std::wstring Config::Get(const std::wstring& key) const
     if (key == L"sbs_layout")   return sbsTab ? L"tab" : L"sbs";
     if (key == L"motion_comp")  return motionComp ? L"true" : L"false";
     if (key == L"gap_memory")   return gapMemory ? L"true" : L"false";
+    if (key == L"steady_edges") return steadyEdges ? L"true" : L"false";
     if (key == L"real_depth")   return realDepth ? L"true" : L"false";
     if (key == L"crop_pass")    return cropPass ? L"true" : L"false";
     if (key == L"roundness")    return f(roundness, L"%.2f");
@@ -217,7 +219,7 @@ const std::vector<std::wstring>& Config::ProfileKeys()
         L"edge_sigma", L"steps", L"depth_max_rate", L"render_scale", L"swap_eyes", L"sbs", L"game_depth",
         L"keyboard_hook", L"game_depth_scale", L"game_depth_smoothing", L"gun_pop", L"gun_range",
         L"near_range", L"flat_top", L"flat_bottom", L"flat_rects", L"dominant_eye", L"edge_fade", L"hud_depth",
-        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"edge_smooth", L"motion_comp", L"gap_memory", L"real_depth", L"roundness", L"crop_pass" };
+        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"edge_smooth", L"motion_comp", L"gap_memory", L"real_depth", L"roundness", L"crop_pass", L"steady_edges" };
     return keys;
 }
 
@@ -483,6 +485,10 @@ bool Config::Save(const std::wstring& path) const
         "# AI depth: gaps behind objects show the real background, remembered from earlier frames (before\n"
         "# the object moved over it, or the camera moved). Where nothing was seen, the edge is stretched.\n"
         "gap_memory = %s\n"
+        "# Steadier edges (AI depth): the depth model's edges wobble a little from frame to frame even when\n"
+        "# nothing moves, which the shifted eye shows as shimmering outlines. Where the picture hasn't changed,\n"
+        "# small depth changes are followed slowly; real changes go straight through.\n"
+        "steady_edges = %s\n"
         "# Real-world depth (AI depth): a metric depth model, run every real_depth_every seconds, measures\n"
         "# how deep each scene really is, so a close-up face and a wide landscape each get the right amount\n"
         "# of depth. strength is then the most depth allowed, convergence still picks what's at the screen.\n"
@@ -509,7 +515,7 @@ bool Config::Save(const std::wstring& path) const
         Narrow(windowTitle).c_str(), b(autoStart), Narrow(depthModel).c_str(), v3Size, depthWidth, depthSquare, Narrow(depthNorm).c_str(), Narrow(depthOutput).c_str(),
         strength, convergence, depthCurve, temporal, edgeSigma, steps, depthMaxRate, renderScale, b(swapEyes), Narrow(output).c_str(), b(keyboardHook), b(gameDepth), Narrow(sbsGames).c_str(), gameDepthScale, gameDepthSmoothing, gunPop, gunRange,
         nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, Narrow(srPath).c_str(), b(showStats),
-        dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeGrow, edgeSmooth, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs", b(motionComp), b(gapMemory),
+        dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeGrow, edgeSmooth, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs", b(motionComp), b(gapMemory), b(steadyEdges),
         b(realDepth), Narrow(realDepthModel).c_str(), roundness, ipdMm, screenWidthMm, realDepthEvery,
         b(cropPass), cropSize, cropEvery,
         idleUnloadMinutes, gpuIndex);
