@@ -70,18 +70,18 @@ void GpuTimer::Poll(ID3D11DeviceContext* ctx)
         Slot& s = m_slots[(m_cur + k) % kSlots];   // oldest first
         if (!s.pending) continue;
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj{};
-        if (ctx->GetData(s.disjoint.Get(), &dj, sizeof(dj), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) break;   // not yet
+        if (ctx->GetData(s.disjoint.Get(), &dj, sizeof(dj), 0) != S_OK) break;   // not yet
         s.pending = false;
         if (dj.Disjoint || dj.Frequency == 0) continue;   // the GPU's clock changed meanwhile: no good
         UINT64 t0 = 0;
-        if (ctx->GetData(s.start.Get(), &t0, sizeof(t0), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) continue;
+        if (ctx->GetData(s.start.Get(), &t0, sizeof(t0), 0) != S_OK) continue;
         float sec[kSections] = {};
         UINT64 prev = t0;
         bool good = true;
         for (int i = 0; i < s.n; ++i)
         {
             UINT64 t = 0;
-            if (ctx->GetData(s.marks[i].Get(), &t, sizeof(t), D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK || t < prev) { good = false; break; }
+            if (ctx->GetData(s.marks[i].Get(), &t, sizeof(t), 0) != S_OK || t < prev) { good = false; break; }
             sec[s.section[i]] += (float)((double)(t - prev) * 1000.0 / (double)dj.Frequency);
             prev = t;
         }

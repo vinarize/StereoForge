@@ -1369,6 +1369,21 @@ namespace
 
     // Ctrl+Alt+3: 3D on the window in front; again on the same window: off;
     // on a different window: move the 3D to it.
+    // Another window of the game's own program that's a real window of its
+    // own (a browser's new or private window): visible, not a tool window or
+    // a popup, and big. Those count as a different window, not the game; the
+    // rest (DOOM's hidden focus window, menus, dialogs) still count as the game.
+    bool SeparateMainWindow(HWND w)
+    {
+        if (!w || w == g.target || !IsWindowVisible(w) || IsIconic(w)) return false;
+        if (GetWindow(w, GW_OWNER)) return false;
+        const LONG_PTR ex = GetWindowLongPtrW(w, GWL_EXSTYLE);
+        if (ex & WS_EX_TOOLWINDOW) return false;
+        RECT r{};
+        if (!GetWindowRect(w, &r)) return false;
+        return (r.right - r.left) >= 640 && (r.bottom - r.top) >= 360;
+    }
+
     void ToggleFromForeground()
     {
         HWND fg = GetForegroundWindow();
@@ -1379,7 +1394,7 @@ namespace
         DWORD fgPid = 0, gamePid = 0;
         if (fg) GetWindowThreadProcessId(fg, &fgPid);
         if (g.active) GetWindowThreadProcessId(g.target, &gamePid);
-        if (g.active && (!usable || fg == g.target || (fgPid && fgPid == gamePid) || fg == g.sr.Window()))
+        if (g.active && (!usable || fg == g.target || (fgPid && fgPid == gamePid && !SeparateMainWindow(fg)) || fg == g.sr.Window()))
         {
             g.userStopped = g.target;
             Stop3D(L"3D off");
@@ -2068,7 +2083,7 @@ namespace
         if (fg) GetWindowThreadProcessId(fg, &fgPid);
         GetWindowThreadProcessId(g.target, &gamePid);
         bool front = fg == g.target || fg == g.hwnd || (fg && fg == g.sliders.Window()) || (fg && fg == g.stats.Window()) ||
-                     (fg && fg == g.sr.Window()) || (fgPid && fgPid == gamePid);
+                     (fg && fg == g.sr.Window()) || (fgPid && fgPid == gamePid && !SeparateMainWindow(fg));
         // Windows' own stand-in while the focus changes hands ("ForegroundStaging",
         // which some fullscreen games leave in front for good after a click), or
         // no window at all: nothing really changed, so keep things as they were.
@@ -2287,8 +2302,10 @@ namespace
             gt.Poll(g.renderer.Context());
             g.weaveTimer.Poll(g.renderer.Context());
             const bool aiDepth = !g.sbs && !g.gameDepth.Live();
-            const float gFrame = gt.Have() ? gt.TotalMs() * gt.PerSecond() : 0.0f;          // ms of GPU per second
-            const float gWeave = g.weaveTimer.Have() ? g.weaveTimer.TotalMs() * g.weaveTimer.PerSecond() : 0.0f;
+            // ms of GPU per second: the average per frame times how many frames there really were
+            // (not every frame gets timed)
+            const float gFrame = gt.Have() ? gt.TotalMs() * (float)g.fps : 0.0f;
+            const float gWeave = g.weaveTimer.Have() ? g.weaveTimer.TotalMs() * (g.weaves / (float)secs) : 0.0f;
             const float gDepth = aiDepth ? (float)g.depth.AverageMs() * depthRate : 0.0f;
             const float gCrop = aiDepth ? (float)g.cropDepth.AverageMs() * cropRate : 0.0f;
             const float gMetric = aiDepth && g.metric.Running() && g.metric.Have() ? (float)g.metric.MetricMs() / g.cfg.realDepthEvery : 0.0f;
@@ -2308,7 +2325,7 @@ namespace
                 if (gt.Have())
                     Log("  GPU: about %.0f%% of the card - frame %.2f ms x %.0f/s (shrink %.2f, depth in %.2f, edges %.2f + %.2f, memory %.2f, eyes %.2f), "
                         "weave %.2f ms, depth model %.0f%%, close-up %.0f%%, real-world %.0f%%",
-                        gAll / 10.0f, gt.TotalMs(), gt.PerSecond(), gt.Ms(Renderer::GT_SHRINK), gt.Ms(Renderer::GT_DEPTHIN),
+                        gAll / 10.0f, gt.TotalMs(), g.fps, gt.Ms(Renderer::GT_SHRINK), gt.Ms(Renderer::GT_DEPTHIN),
                         gt.Ms(Renderer::GT_UPSAMPLE), gt.Ms(Renderer::GT_EDGES), gt.Ms(Renderer::GT_MEMORY), gt.Ms(Renderer::GT_EYES),
                         g.weaveTimer.TotalMs(), gDepth / 10.0f, gCrop / 10.0f, gMetric / 10.0f);
             }
@@ -2332,10 +2349,10 @@ namespace
                         L"  frame %.2f ms x %.0f/s = %.0f%%: shrink %.2f, depth in %.2f,\n"
                         L"  edges %.2f + %.2f, memory %.2f, 3D eyes %.2f\n"
                         L"  Leia weave %.2f ms x %.0f/s = %.0f%%%ls",
-                        gAll / 10.0f, gt.TotalMs(), gt.PerSecond(), gFrame / 10.0f,
+                        gAll / 10.0f, gt.TotalMs(), g.fps, gFrame / 10.0f,
                         gt.Ms(Renderer::GT_SHRINK), gt.Ms(Renderer::GT_DEPTHIN), gt.Ms(Renderer::GT_UPSAMPLE), gt.Ms(Renderer::GT_EDGES),
                         gt.Ms(Renderer::GT_MEMORY), gt.Ms(Renderer::GT_EYES),
-                        g.weaveTimer.TotalMs(), g.weaveTimer.PerSecond(), gWeave / 10.0f, models);
+                        g.weaveTimer.TotalMs(), weaveRate, gWeave / 10.0f, models);
                 }
                 if (g.direct)
                     swprintf_s(outLine, L"built-in, %u x %u per eye\n         woven %.0f times/s, %.1f ms each%ls",
