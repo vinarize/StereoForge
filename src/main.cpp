@@ -1625,8 +1625,8 @@ namespace
         AppendMenuW(eyesM, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(eyesM, MF_STRING | MF_GRAYED, 0, L"Dominant eye:");
         AppendMenuW(eyesM, MF_STRING | (g.cfg.dominantEye == 0 ? MF_CHECKED : 0), ID_DOM_FIRST + 0, L"None: both eyes share the 3D");
-        AppendMenuW(eyesM, MF_STRING | (g.cfg.dominantEye == 1 ? MF_CHECKED : 0), ID_DOM_FIRST + 1, L"Left: left eye sees the game untouched");
-        AppendMenuW(eyesM, MF_STRING | (g.cfg.dominantEye == 2 ? MF_CHECKED : 0), ID_DOM_FIRST + 2, L"Right: right eye sees the game untouched");
+        AppendMenuW(eyesM, MF_STRING | (g.cfg.dominantEye == 1 ? MF_CHECKED : 0), ID_DOM_FIRST + 1, L"Left: left eye stays closest to the original");
+        AppendMenuW(eyesM, MF_STRING | (g.cfg.dominantEye == 2 ? MF_CHECKED : 0), ID_DOM_FIRST + 2, L"Right: right eye stays closest to the original");
         AppendMenuW(eyesM, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(eyesM, MF_STRING | (g.renderer.PreviewShifted() ? MF_CHECKED : 0), ID_PREVIEW_SHIFTED,
                     L"Show only the shifted eye (flat, for tuning)");
@@ -2780,7 +2780,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v55d starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v55e starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
