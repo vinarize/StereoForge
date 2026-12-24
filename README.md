@@ -320,6 +320,10 @@ once (tray menu > **Reload settings** does the same by hand). Settings it doesn'
 
 ## If something is wrong
 
+- **If StereoForge freezes:** a watchdog notices when it stops responding for 5 seconds and writes
+  `FREEZE:` lines in the log (what it was doing, and the chain of calls it's stuck in) plus
+  `StereoForge_freeze.dmp` next to it. Send those along so the freeze can be fixed. If it recovers, the
+  log says how long it was stuck.
 - **Tray menu > Open log.** It shows the GPU chosen, frame rate and depth-model time, plus any errors.
 - **Nothing in 3D, and Stereo Loom shows nothing:** check that its input is Katanga and that
   StereoForge's tooltip says "3D on".

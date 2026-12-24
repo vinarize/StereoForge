@@ -40,6 +40,17 @@
 #include "metric.h"
 #include "gputimer.h"
 
+#include <atomic>
+
+// Freeze watchdog: the main thread says where it is and that it's alive; a
+// small separate thread notices if it stops for 5 seconds and writes down
+// where it was stuck (step, call chain, dump file), since a frozen program
+// can't write its own log. Plain atomics: no locks to get stuck on.
+static std::atomic<const char*> g_step{ "starting" };
+static std::atomic<unsigned long long> g_beat{ 0 };
+static inline void Step(const char* s) { g_step.store(s, std::memory_order_relaxed); }
+static inline void Beat() { g_beat.store(GetTickCount64(), std::memory_order_relaxed); }
+
 namespace
 {
     constexpr UINT WM_TRAY = WM_APP + 1;
@@ -470,6 +481,7 @@ namespace
     // settings stay in use (no needless model reload).
     void Stop3D(const wchar_t* why, bool keepSettings = false)
     {
+        Step("stopping 3D");
         if (!g.active) return;
         g.capture.Stop();
         g.katanga.Stop();
@@ -534,6 +546,7 @@ namespace
 
     void Start3D(HWND target)
     {
+        Step("starting 3D");
         if (!target || target == g.hwnd) return;
         if (g.testPattern) StopTestPattern();
         if (g.depthUnloaded)
@@ -2028,6 +2041,7 @@ namespace
         }
     }
 
+    const UINT_PTR kBeatTimer = 7701;
     LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     {
         static UINT taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
@@ -2039,7 +2053,11 @@ namespace
         }
         switch (msg)
         {
+        case WM_TIMER:
+            if (wp == kBeatTimer) { Beat(); return 0; }
+            break;
         case WM_HOTKEY:
+            Step("a hotkey");
             Hotkey((int)wp);
             return 0;
         case WM_DOWNLOAD_DONE:
@@ -2066,6 +2084,7 @@ namespace
             if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_CONTEXTMENU || LOWORD(lp) == WM_LBUTTONUP) ShowMenu();
             return 0;
         case WM_COMMAND:
+            Step("a tray menu command");
             Command(LOWORD(wp));
             return 0;
         case WM_CLOSE:
@@ -2210,6 +2229,7 @@ namespace
     // carry on, instead of the 3D silently stopping until StereoForge restarts.
     void RecoverDevice()
     {
+        Step("restarting the graphics device");
         const HRESULT why = g.renderer.Device() ? g.renderer.Device()->GetDeviceRemovedReason() : E_FAIL;
         Log("Graphics device lost (0x%08lX): starting it again", (unsigned long)why);
         const HWND t = g.target;
@@ -2279,7 +2299,9 @@ namespace
             QueryPerformanceFrequency(&qf);
             QueryPerformanceCounter(&t0);
             g.weaveTimer.Begin(g.renderer.Context());
+            Step("Leia weave and show (SR present)");
             const bool shown = g.sr.Present(area, g.renderer.Output(), g.renderer.OutputSrv(), g.renderer.EyeWidth() * 2, g.renderer.EyeHeight());
+            Step("after the Leia weave");
             g.weaveTimer.Mark(g.renderer.Context(), 0);
             g.weaveTimer.End(g.renderer.Context());
             g.vsyncOwed = !shown;
@@ -2307,7 +2329,9 @@ namespace
                     GetClassNameW(g_coveredBy, cc, 96);
                     Log("  covered by: %s (class %s)", Narrow(WindowTitle(g_coveredBy)).c_str(), Narrow(cc).c_str());
                 }
+                Step("Leia 3D window stepping aside (SR hide)");
                 g.sr.Hide();
+                Step("after SR hide");
                 g.directShown = false;
             }
         }
@@ -2340,6 +2364,7 @@ namespace
 
         ID3D11Texture2D* tex = nullptr;
         UINT cw = 0, ch = 0;
+        Step("taking the game's picture (capture)");
         if (!g.capture.AcquireLatest(&tex, cw, ch))
         {
             // Not one picture in 5 s from a window that fills its screen:
@@ -2403,7 +2428,9 @@ namespace
         LARGE_INTEGER t0, t1, qf;
         QueryPerformanceFrequency(&qf);
         QueryPerformanceCounter(&t0);
+        Step("making the 3D picture (renderer)");
         const bool ok = g.renderer.ProcessFrame(tex, cx, cy, cwid, chgt, g.depth, g.cfg, g.showDepth, game, g.sbs);
+        Step("after the 3D picture");
         QueryPerformanceCounter(&t1);
         g.msRender += 1000.0 * double(t1.QuadPart - t0.QuadPart) / double(qf.QuadPart);
         tex->Release();
@@ -2679,29 +2706,23 @@ static void ModuleOf(uintptr_t a, char* buf, size_t size)
     (void)size;
 }
 
-static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep)
+// The real chain of calls from a thread's registers, unwound frame by frame,
+// then which StereoForge code is anywhere on its stack.
+static void LogCallChain(CONTEXT c, const char* tag)
 {
     char where[MAX_PATH + 40];
-    const uintptr_t addr = (uintptr_t)ep->ExceptionRecord->ExceptionAddress;
-    ModuleOf(addr, where, sizeof(where));
-    CrashWrite("CRASH: exception 0x%08lX at %s, thread %lu", ep->ExceptionRecord->ExceptionCode,
-               where[0] ? where : "(not in any module)", GetCurrentThreadId());
-    if (ep->ExceptionRecord->NumberParameters >= 2)
-        CrashWrite("CRASH: %s address 0x%08lx%08lx", ep->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
-                   (unsigned long)((unsigned long long)ep->ExceptionRecord->ExceptionInformation[1] >> 32),
-                   (unsigned long)(ep->ExceptionRecord->ExceptionInformation[1] & 0xFFFFFFFF));
-    // The real chain of calls that led here, unwound frame by frame.
-    CONTEXT c = *ep->ContextRecord;
+    const DWORD64 rsp0 = c.Rsp;
     for (int frame = 0; frame < 40 && c.Rip; ++frame)
     {
         ModuleOf((uintptr_t)c.Rip, where, sizeof(where));
-        CrashWrite("CRASH:   call[%d] %s", frame, where);
+        CrashWrite("%s:   call[%d] %s", tag, frame, where[0] ? where : "(not in any module)");
         DWORD64 base = 0;
         PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(c.Rip, &base, nullptr);
         if (!fn)
         {
             // A leaf function: the return address is on top of the stack.
-            if (!c.Rsp) break;
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (!c.Rsp || !VirtualQuery(reinterpret_cast<void*>(c.Rsp), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) break;
             c.Rip = *reinterpret_cast<DWORD64*>(c.Rsp);
             c.Rsp += 8;
             continue;
@@ -2710,8 +2731,7 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep)
         DWORD64 establisher = 0;
         RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, fn, &c, &handlerData, &establisher, nullptr);
     }
-    // And which StereoForge code is anywhere on the stack.
-    const uintptr_t* sp = reinterpret_cast<const uintptr_t*>(ep->ContextRecord->Rsp);
+    const uintptr_t* sp = reinterpret_cast<const uintptr_t*>(rsp0);
     HMODULE self = GetModuleHandleW(nullptr);
     int found = 0;
     for (int i = 0; i < 4096 && found < 12; ++i)
@@ -2723,10 +2743,24 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep)
                                reinterpret_cast<LPCWSTR>(sp[i]), &mod) && mod == self)
         {
             ModuleOf(sp[i], where, sizeof(where));
-            CrashWrite("CRASH:   StereoForge stack[%d] %s", i, where);
+            CrashWrite("%s:   StereoForge stack[%d] %s", tag, i, where);
             ++found;
         }
     }
+}
+
+static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep)
+{
+    char where[MAX_PATH + 40];
+    const uintptr_t addr = (uintptr_t)ep->ExceptionRecord->ExceptionAddress;
+    ModuleOf(addr, where, sizeof(where));
+    CrashWrite("CRASH: exception 0x%08lX at %s, thread %lu", ep->ExceptionRecord->ExceptionCode,
+               where[0] ? where : "(not in any module)", GetCurrentThreadId());
+    if (ep->ExceptionRecord->NumberParameters >= 2)
+        CrashWrite("CRASH: %s address 0x%08lx%08lx", ep->ExceptionRecord->ExceptionInformation[0] ? "writing" : "reading",
+                   (unsigned long)((unsigned long long)ep->ExceptionRecord->ExceptionInformation[1] >> 32),
+                   (unsigned long)(ep->ExceptionRecord->ExceptionInformation[1] & 0xFFFFFFFF));
+    LogCallChain(*ep->ContextRecord, "CRASH");
     FlushFileBuffers(g_crashLog);
     // Then the dump, after the plain-text record, so a failure here loses nothing.
     if (g_miniDump && g_dumpPath[0])
@@ -2747,6 +2781,84 @@ static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep)
         }
     }
     return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// The freeze watchdog (see Step and Beat at the top).
+static DWORD g_mainThreadId = 0;
+static wchar_t g_freezeDumpPath[MAX_PATH] = {};
+
+static DWORD WINAPI WatchdogThread(void*)
+{
+    HANDLE mainThread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, g_mainThreadId);
+    bool stuck = false;
+    unsigned long long stuckSince = 0;
+    int dumps = 0;
+    for (;;)
+    {
+        Sleep(1000);
+        const unsigned long long beat = g_beat.load(std::memory_order_relaxed);
+        if (!beat) continue;
+        const unsigned long long now = GetTickCount64();
+        if (!stuck && now - beat >= 5000)
+        {
+            stuck = true;
+            stuckSince = beat;
+            SYSTEMTIME t;
+            GetLocalTime(&t);
+            const char* step = g_step.load(std::memory_order_relaxed);
+            CrashWrite("%02d:%02d:%02d.%03d  FREEZE: StereoForge has been stuck for 5 s, in: %s", t.wHour, t.wMinute, t.wSecond,
+                       t.wMilliseconds, step ? step : "?");
+            // Where exactly: the main thread's registers, read while it's held
+            // still for a moment, then its chain of calls (it isn't moving anyway).
+            if (mainThread)
+            {
+                CONTEXT c{};
+                c.ContextFlags = CONTEXT_FULL;
+                bool have = false;
+                if (SuspendThread(mainThread) != (DWORD)-1)
+                {
+                    have = GetThreadContext(mainThread, &c) != FALSE;
+                    ResumeThread(mainThread);
+                }
+                if (have) LogCallChain(c, "FREEZE");
+            }
+            FlushFileBuffers(g_crashLog);
+            // And a dump of every thread, for real debugging (at most 3 a run).
+            if (g_miniDump && g_freezeDumpPath[0] && dumps < 3)
+            {
+                HANDLE f = CreateFileW(g_freezeDumpPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (f != INVALID_HANDLE_VALUE)
+                {
+                    const BOOL ok = g_miniDump(GetCurrentProcess(), GetCurrentProcessId(), f,
+                                               (MINIDUMP_TYPE)(MiniDumpWithIndirectlyReferencedMemory | MiniDumpScanMemory | MiniDumpWithThreadInfo),
+                                               nullptr, nullptr, nullptr);
+                    CloseHandle(f);
+                    ++dumps;
+                    CrashWrite(ok ? "FREEZE: dump written to StereoForge_freeze.dmp" : "FREEZE: couldn't write the dump file");
+                    FlushFileBuffers(g_crashLog);
+                }
+            }
+        }
+        else if (stuck && beat > stuckSince)
+        {
+            stuck = false;
+            SYSTEMTIME t;
+            GetLocalTime(&t);
+            CrashWrite("%02d:%02d:%02d.%03d  FREEZE: over, StereoForge is running again after %lu s", t.wHour, t.wMinute, t.wSecond,
+                       t.wMilliseconds, (unsigned long)((beat - stuckSince) / 1000));
+        }
+    }
+}
+
+static void StartWatchdog()
+{
+    g_mainThreadId = GetCurrentThreadId();
+    Beat();
+    if (HANDLE h = CreateThread(nullptr, 64 * 1024, WatchdogThread, nullptr, 0, nullptr))
+    {
+        SetThreadPriority(h, THREAD_PRIORITY_ABOVE_NORMAL);
+        CloseHandle(h);
+    }
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
@@ -2775,12 +2887,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         const size_t slash = dump.find_last_of(L"\\/");
         dump = (slash == std::wstring::npos ? std::wstring() : dump.substr(0, slash + 1)) + L"StereoForge_crash.dmp";
         if (dump.size() < MAX_PATH) wcscpy_s(g_dumpPath, dump.c_str());
+        const std::wstring fdump = dump.substr(0, dump.size() - wcslen(L"StereoForge_crash.dmp")) + L"StereoForge_freeze.dmp";
+        if (fdump.size() < MAX_PATH) wcscpy_s(g_freezeDumpPath, fdump.c_str());
         wchar_t sys[MAX_PATH] = {};
         GetSystemDirectoryW(sys, MAX_PATH);
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v55f starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v55g starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
@@ -2843,8 +2957,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     UpdateTooltip();
     if (g.cfg.showStats) g.stats.Show(inst, nullptr, [] { g.cfg.showStats = false; SaveSettings(); });
 
+    SetTimer(g.hwnd, kBeatTimer, 1000, nullptr);
+    StartWatchdog();
     while (g.running)
     {
+        Beat();
+        Step("waiting for the next frame");
         HANDLE waits[2];
         DWORD n = 0, vsyncIndex = MAXDWORD;
         if (g.active && g.capture.FrameEvent()) waits[n++] = g.capture.FrameEvent();
@@ -2853,6 +2971,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         const DWORD r = MsgWaitForMultipleObjectsEx(n, n ? waits : nullptr, (g.active || g.testPattern) ? 50 : 500, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         bool refresh = vsyncIndex != MAXDWORD && r == WAIT_OBJECT_0 + vsyncIndex;
 
+        Beat();
+        Step("handling window messages");
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE))
         {
@@ -2895,14 +3015,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         }
         else if (g.active)
         {
+            Step("frame start");
             Tick();
+            Beat();
             // Weave once per screen refresh: when the swap chain says it's ready.
             if (g.direct && g.directFrame && g.sr.FrameWaitable() &&
                 (refresh || g.vsyncOwed || WaitForSingleObject(g.sr.FrameWaitable(), 0) == WAIT_OBJECT_0 ||
                  GetTickCount() - g.lastPresentTick > 250))   // never stall: the signal can get lost
                 PresentDirect();
         }
-        else AutoAttach();
+        else { Step("looking for a game window"); AutoAttach(); }
 
         if (g.delayedStart && (LONG)(GetTickCount() - g.delayedStart) >= 0)
         {
