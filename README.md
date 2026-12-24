@@ -196,6 +196,16 @@ It won't for games with anti-cheat.
   no head tracking is needed. Each calibration costs the graphics card about 50 milliseconds; the stats
   window shows when it last fitted, how well, and how much of the slider's depth the scene gets. The
   screen's width comes from Windows (`screen_width_mm` to set it yourself).
+- **Soft hair edges** (tray menu, `soft_edges`, off by default; AI depth only; people only): each pixel
+  has one depth, so a strand of hair (partly hair, partly the background seen through it) moves as one
+  piece and drags its old background colour along, a grainy fringe around hair in the shifted eye. A
+  matting model (MODNet, 26 MB, Apache-2.0, downloaded from the tray menu and checked by SHA-256) finds
+  how much of each pixel is a person. On the side where an eye sees a person move over the background,
+  the person's soft rim moves with them (by how much of it is the person) and its background part is
+  swapped for the background really behind it there. On the other side what's behind it was hidden
+  behind the person, so it's left as it was. It runs on every second depth map (`soft_every`), a few
+  milliseconds of graphics time per run. It does nothing for animal fur, and is weaker on small, far-off
+  figures.
 - **GPU timers** (stats window, and the log every few seconds): how much of the graphics card's time
   StereoForge takes, and where it goes: each stage of the frame (shrinking the picture for the depth
   model, bringing the depth in with motion compensation, fitting it to the picture's edges, growing and

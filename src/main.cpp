@@ -66,7 +66,7 @@ namespace
         ID_PROF_EXP_FIRST = 1300,   // + index into g.profMenu
         ID_PROF_IMPORT = 1299,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
-        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_GAP_MEMORY, ID_REAL_DEPTH, ID_CROP_PASS, ID_STEADY,
+        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_GAP_MEMORY, ID_REAL_DEPTH, ID_CROP_PASS, ID_STEADY, ID_SOFT_EDGES,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -95,6 +95,10 @@ namespace
         DepthEngine cropDepth;          // close-up depth: the same model again, on a crop
         unsigned cropCount = 0;         // close-up depth results at the last stats update
         GpuTimer weaveTimer;            // GPU time of the Leia weave
+        DepthEngine matte;              // soft hair edges: the matting model (MODNet)
+        bool matteOn = false;
+        unsigned matteCount = 0;
+        bool warnedNoMatte = false;
         std::wstring cropModel;         // what cropDepth is running (empty: stopped)
         std::wstring depthModelPath;    // the main model, for starting cropDepth the same way
         DepthNorm depthNormUsed = DepthNorm::ImageNet;
@@ -508,6 +512,7 @@ namespace
     bool StartDepth();
     void UpdateRealDepth(bool offerDownload);
     void UpdateCrop();
+    void UpdateSoft(bool offerDownload);
     void StopTestPattern();
 
     void Start3D(HWND target)
@@ -520,6 +525,7 @@ namespace
             Log("Depth: loading the model again (it was unloaded while 3D was off)");
             StartDepth();
             UpdateRealDepth(false);
+            UpdateSoft(false);
         }
         g.direct = false;
         if (g.cfg.output == L"direct")
@@ -731,6 +737,9 @@ namespace
           nullptr, 194570657ull, "822e6c12f36cd46753dcf229ce87199310533de2d533a527756b8ef30a76d158" },
         // Real-world depth's metric model (Depth Anything 3 Metric Large, 280 x 504).
         // Hugging Face shows its SHA-256 but not its exact size, so it's checked by hash.
+        // Soft hair edges' matting model (MODNet, Apache-2.0, via Xenova's ONNX export).
+        { L"modnet", L"https://huggingface.co/Xenova/modnet/resolve/main/onnx/model.onnx",
+          nullptr, 25888640ull, "07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9" },
         { L"da3metric", L"https://huggingface.co/TillBeemelmanns/Depth-Anything-V3-ONNX/resolve/main/DA3METRIC-LARGE.onnx",
           nullptr, 0ull, "5bf4335961d5c2191e192e4fd1bcb7ece1427ac1a6fb2706553b7a9c89ef7691" },
     };
@@ -768,6 +777,59 @@ namespace
             g.downloadKey = mi.key;
             Notify(std::wstring(L"Downloading ") + mi.label + L"... (the tray menu shows progress)");
         }
+    }
+
+    // ---- Soft hair edges ----
+
+    std::wstring MatteModelPath() { return g.dir + L"\\models\\modnet.onnx"; }
+
+    void OfferMatteDownload()
+    {
+        const ModelSource* src = SourceOf(L"modnet");
+        if (!src) return;
+        if (g.download.Busy())
+        {
+            Notify(L"A model is downloading (" + std::to_wstring(g.download.Percent()) + L"%). The matting model can download after it.");
+            return;
+        }
+        const wchar_t* q =
+            L"Soft hair edges needs the MODNet matting model (26 MB) from Hugging Face.\n\n"
+            L"It finds how much of each pixel is a person, a few milliseconds of graphics time per run. "
+            L"It's checked when it arrives (size and SHA-256) and only used if it matches. Download it?";
+        if (MessageBoxW(g.hwnd, q, L"StereoForge", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES) return;
+        if (g.download.Start(MatteModelPath(), { src->url1 }, src->size, src->sha256, g.hwnd, WM_DOWNLOAD_DONE))
+        {
+            g.downloadKey = src->key;
+            Notify(L"Downloading the matting model...");
+        }
+    }
+
+    // Starts or stops the matting model to match the settings.
+    void UpdateSoft(bool offerDownload)
+    {
+        const bool want = g.cfg.softEdges && !g.depthUnloaded;
+        if (!want) { if (g.matteOn) { g.matte.Stop(); g.matteOn = false; Log("Soft hair edges: off"); } return; }
+        if (g.matteOn && !g.matte.Failed()) return;
+        const std::wstring path = MatteModelPath();
+        if (!FileExists(path))
+        {
+            if (offerDownload) OfferMatteDownload();
+            else if (!g.warnedNoMatte)
+            {
+                g.warnedNoMatte = true;
+                Notify(L"Soft hair edges is on but its model isn't downloaded. Turn it off and on in the tray menu to download it.");
+            }
+            return;
+        }
+        g.matte.Stop();
+        if (!g.matte.Start(path, g.renderer.AdapterIndex(), DepthNorm::Half, DepthOutput::Disparity, true))
+        {
+            Notify(L"Couldn't start the matting model (soft hair edges).", true);
+            return;
+        }
+        g.matte.Prewarm(1024, 576);
+        g.matteOn = true;
+        Log("Soft hair edges: on (MODNet, every %d depth map%s)", g.cfg.softEvery, g.cfg.softEvery == 1 ? "" : "s");
     }
 
     // ---- Real-world depth ----
@@ -973,6 +1035,7 @@ namespace
             g.depth.ResetHistory();
         if (old.keyboardHook != g.cfg.keyboardHook) SetKeyboardHook(g.cfg.keyboardHook);
         if (old.cropPass != g.cfg.cropPass) UpdateCrop();
+        if (old.softEdges != g.cfg.softEdges) UpdateSoft(false);
         if (old.realDepth != g.cfg.realDepth || old.realDepthModel != g.cfg.realDepthModel || old.realDepthEvery != g.cfg.realDepthEvery)
         {
             if (old.realDepthModel != g.cfg.realDepthModel) g.metric.Stop();
@@ -1512,6 +1575,13 @@ namespace
             else if (!FileExists(MetricModelPath())) label += L" (download...)";
             AppendMenuW(m, MF_STRING | (g.cfg.realDepth ? MF_CHECKED : 0), ID_REAL_DEPTH, label.c_str());
         }
+        {
+            std::wstring label = L"Soft hair edges (people; runs a matting model: costs GPU time)";
+            if (g.download.Busy() && g.downloadKey == L"modnet")
+                label += L" (downloading " + std::to_wstring(g.download.Percent()) + L"%)";
+            else if (!FileExists(MatteModelPath())) label += L" (download...)";
+            AppendMenuW(m, MF_STRING | (g.cfg.softEdges ? MF_CHECKED : 0), ID_SOFT_EDGES, label.c_str());
+        }
         AppendMenuW(m, MF_STRING | (g.cfg.cropPass ? MF_CHECKED : 0), ID_CROP_PASS,
                     L"Sharper close-up depth (runs the depth model again: costs GPU time)");
         AppendMenuW(m, MF_STRING | (g.cfg.gapFill > 0.0f ? MF_CHECKED : 0), ID_GAP_FILL,
@@ -1710,6 +1780,17 @@ namespace
                     ? L"Showing only the shifted eye, flat in both eyes: judge its quality while you move the sliders. Same item to go back to 3D."
                     : L"Back to 3D.");
             }
+            else if (id == ID_SOFT_EDGES)
+            {
+                const Config old = g.cfg;
+                g.cfg.softEdges = !g.cfg.softEdges;
+                g.warnedNoMatte = false;
+                SaveSettings();
+                SettingsChanged(old);
+                if (g.cfg.softEdges && !FileExists(MatteModelPath())) OfferMatteDownload();
+                else Notify(g.cfg.softEdges ? L"Soft hair edges on: hair moves with people and shows the right background through it."
+                                            : L"Soft hair edges off.");
+            }
             else if (id == ID_STEADY)
             {
                 g.cfg.steadyEdges = !g.cfg.steadyEdges;
@@ -1884,7 +1965,12 @@ namespace
             Hotkey((int)wp);
             return 0;
         case WM_DOWNLOAD_DONE:
-            if (wp && g.downloadKey == L"da3metric")
+            if (wp && g.downloadKey == L"modnet")
+            {
+                Notify(L"The matting model downloaded and checked. Soft hair edges starts now.");
+                UpdateSoft(false);
+            }
+            else if (wp && g.downloadKey == L"da3metric")
             {
                 Notify(L"The metric depth model downloaded and checked. Real-world depth starts now.");
                 UpdateRealDepth(false);
@@ -2065,10 +2151,13 @@ namespace
         g.renderer.SetMetric(&g.metric);
         g.renderer.SetCropEngine(&g.cropDepth);
         g.weaveTimer.Init(g.renderer.Device());
+        g.renderer.SetMatteEngine(&g.matte);
+        g.matte.Stop(); g.matteOn = false;
         g.cropDepth.Stop(); g.cropModel.clear();
         StartDepth();   // the AI model's GPU session went with it
         g.metric.Stop();
         UpdateRealDepth(false);
+        UpdateSoft(false);
         if (was && IsWindow(t)) Start3D(t);
         Notify(L"The graphics driver reset. 3D is back on.");
     }
@@ -2304,6 +2393,9 @@ namespace
             const unsigned cropResults = g.cropDepth.Results();
             const float cropRate = g.cfg.cropPass && !g.cropModel.empty() ? (cropResults - g.cropCount) / secs : 0.0f;
             g.cropCount = cropResults;
+            const unsigned matteResults = g.matte.Results();
+            const float matteRate = g.matteOn ? (matteResults - g.matteCount) / secs : 0.0f;
+            g.matteCount = matteResults;
             // GPU time: StereoForge's own stages (timestamps), the weave, and the
             // models (their run time, on the same card).
             GpuTimer& gt = g.renderer.Timer();
@@ -2317,7 +2409,8 @@ namespace
             const float gDepth = aiDepth ? (float)g.depth.AverageMs() * depthRate : 0.0f;
             const float gCrop = aiDepth ? (float)g.cropDepth.AverageMs() * cropRate : 0.0f;
             const float gMetric = aiDepth && g.metric.Running() && g.metric.Have() ? (float)g.metric.MetricMs() / g.cfg.realDepthEvery : 0.0f;
-            const float gAll = gFrame + gWeave + gDepth + gCrop + gMetric;
+            const float gMatte = aiDepth ? (float)g.matte.AverageMs() * matteRate : 0.0f;
+            const float gAll = gFrame + gWeave + gDepth + gCrop + gMetric + gMatte;
             const double perRender = g.frames ? g.msRender / g.frames : 0, perShow = g.weaves ? g.msShow / g.weaves : 0;
             const float weaveRate = g.weaves / secs;
             g.msRender = g.msShow = 0;
@@ -2336,6 +2429,7 @@ namespace
                         gAll / 10.0f, gt.TotalMs(), g.fps, gt.Ms(Renderer::GT_SHRINK), gt.Ms(Renderer::GT_DEPTHIN),
                         gt.Ms(Renderer::GT_UPSAMPLE), gt.Ms(Renderer::GT_EDGES), gt.Ms(Renderer::GT_MEMORY), gt.Ms(Renderer::GT_EYES),
                         g.weaveTimer.TotalMs(), gDepth / 10.0f, gCrop / 10.0f, gMetric / 10.0f);
+                if (gMatte > 0.0f) Log("  GPU: soft hair edges (MODNet) %.1f ms x %.0f/s = %.0f%%", g.matte.AverageMs(), matteRate, gMatte / 10.0f);
             }
             if (g.stats.Visible())
             {
@@ -2351,6 +2445,8 @@ namespace
                             swprintf_s(models + wcslen(models), 200 - wcslen(models), L", close-up %.0f%%", gCrop / 10.0f);
                         if (gMetric > 0.0f)
                             swprintf_s(models + wcslen(models), 200 - wcslen(models), L", real-world %.0f%%", gMetric / 10.0f);
+                        if (gMatte > 0.0f)
+                            swprintf_s(models + wcslen(models), 200 - wcslen(models), L", soft edges %.0f%%", gMatte / 10.0f);
                     }
                     swprintf_s(gpuLine,
                         L"about %.0f%% of the card's time\n"
@@ -2386,6 +2482,13 @@ namespace
                                g.cfg.dominantEye == 1 ? L"left" : L"right", dom * 100.0f,
                                g.cfg.dominantEye == 1 ? L"right" : L"left", g.abEven ? L" (A/B: 50/50)" : L"");
                 }
+                wchar_t softLine[120];
+                if (!g.cfg.softEdges) wcscpy_s(softLine, L"off");
+                else if (g.gameDepth.Live()) wcscpy_s(softLine, L"not needed (exact game depth)");
+                else if (!g.matteOn) wcscpy_s(softLine, L"model not downloaded");
+                else if (g.matte.Failed()) wcscpy_s(softLine, L"the matting model failed (see the log)");
+                else if (g.renderer.SoftActive()) swprintf_s(softLine, L"on, %.1f ms x %.0f/s", g.matte.AverageMs(), matteRate);
+                else wcscpy_s(softLine, L"waiting for the matte");
                 wchar_t cropLine[160];
                 if (!g.cfg.cropPass) wcscpy_s(cropLine, L"off");
                 else if (g.gameDepth.Live()) wcscpy_s(cropLine, L"not needed (exact game depth)");
@@ -2419,6 +2522,7 @@ namespace
                     L"Depth follows movement: %ls\n"
                     L"Background memory: %ls\n"
                     L"Steadier edges: %ls\n"
+                    L"Soft hair edges: %ls\n"
                     L"Real-world depth: %ls\n"
                     L"Close-up depth: %ls\n"
                     L"GPU: %ls",
@@ -2431,6 +2535,7 @@ namespace
                     g.renderer.MotionCompActive() ? L"on" : !g.cfg.motionComp ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth",
                     g.renderer.MemoryActive() ? L"on" : !g.cfg.gapMemory ? L"off" : g.gameDepth.Live() ? L"off (game depth)" : L"waiting for depth",
                     g.renderer.SteadyActive() ? L"on" : !g.cfg.steadyEdges ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth",
+                    softLine,
                     realLine, cropLine, gpuLine);
                 g.stats.SetText(t);
             }
@@ -2597,7 +2702,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v53 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v54 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
@@ -2651,10 +2756,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.renderer.SetMetric(&g.metric);
     g.renderer.SetCropEngine(&g.cropDepth);
     g.weaveTimer.Init(g.renderer.Device());
+    g.renderer.SetMatteEngine(&g.matte);
     if (StartDepth())
         Notify(L"Running on " + g.renderer.AdapterName() + L" with " + g.modelLabel +
                L".\nStart the game; 3D starts by itself, or press Ctrl+Alt+3 on the game.");
     UpdateRealDepth(false);
+    UpdateSoft(false);
     UpdateTooltip();
     if (g.cfg.showStats) g.stats.Show(inst, nullptr, [] { g.cfg.showStats = false; SaveSettings(); });
 
@@ -2697,6 +2804,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
                 g.depth.Stop();
                 g.metric.Stop();
                 g.cropDepth.Stop(); g.cropModel.clear();
+                g.matte.Stop(); g.matteOn = false;
                 g.depthUnloaded = true;
                 Log("Depth: model unloaded after %d minutes with 3D off (it loads again for the next game)", g.cfg.idleUnloadMinutes);
             }
@@ -2738,6 +2846,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     if (g_kbHook) UnhookWindowsHookEx(g_kbHook);
     g.metric.Stop();
     g.cropDepth.Stop();
+    g.matte.Stop();
     g.depth.Stop();
     if (g.trayAdded) Shell_NotifyIconW(NIM_DELETE, &g.nid);
     if (g.anchor) DestroyWindow(g.anchor);

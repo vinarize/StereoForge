@@ -35,6 +35,8 @@ cbuffer Params : register(b0)
     float  memOn;        // background memory: 1 = gaps take what was seen there before
     float  cropOn;       // close-up depth: how much of the sharper crop depth to use (0..1)
     float4 cropRect;     // close-up depth: the crop, x, y, width, height (fractions of the picture)
+    float  softOn;       // soft hair edges: how much (0..1; fades in and out)
+    float3 pad3;
 };
 
 // Fades the outer edge of each eye's view (the left edge of the left eye's,
@@ -87,6 +89,9 @@ Texture2D        cropGuideTex : register(t9); // close-up depth: the picture of 
 Texture2D        depthPicTex  : register(t10); // close-up depth with motion compensation: the main depth's own picture
 Texture2D<float> steadyPrevTex : register(t11); // steadier edges: last frame's (steadied) depth
 Texture2D        prevPicTex   : register(t12); // steadier edges: last frame's small picture
+Texture2D<float> alphaTex     : register(t13); // soft hair edges: how much each spot is a person (the matting model, 0..1)
+Texture2D<float2> softTex     : register(t14); // soft hair edges: this eye's depth (x) and, on a person's soft rim, the background's depth (y; -1 elsewhere)
+Texture2D        bgTex        : register(t15); // soft hair edges: the background's colour around a person's rim (rgb, linear)
 
 struct VSOut
 {
@@ -485,6 +490,68 @@ float PSSteady(VSOut i) : SV_Target
     return lerp(n, p, 0.75 * hold);   // held: a quarter of the way to the new depth each frame
 }
 
+// ---------------------------------------------------------------------------
+// Soft hair edges. Each pixel has one depth, so a strand of hair (partly hair,
+// partly the background seen through it) moves as one piece and drags its old
+// background colour along: a fringe around hair in the shifted eye. A matting
+// model gives how much of each pixel is the person (alphaTex). On the side
+// where this eye sees the person move over the background, the person's soft
+// rim then moves with the person (by how much of it is the person), and its
+// background part is swapped for the background that's really behind it now.
+// (On the other side, what's behind it was hidden behind the person: left as
+// it was.)
+
+// The background's colour around a person's edge: the average of nearby spots
+// that are clearly background (alpha < 0.05). At the matte's resolution.
+float4 PSMatteBg(VSOut i) : SV_Target
+{
+    float aw, ah;
+    alphaTex.GetDimensions(aw, ah);
+    float2 t = 1.0 / float2(aw, ah);
+    float3 acc = 0.0;
+    float  wsum = 0.0;
+    [unroll] for (int y = -4; y <= 4; y++)
+        [unroll] for (int x = -4; x <= 4; x++)
+        {
+            float2 p = i.uv + float2(x, y) * t;
+            float a = alphaTex.SampleLevel(linClamp, p, 0);
+            float w = (a < 0.05 ? 1.0 : 0.0) * exp(-0.08 * (x * x + y * y));
+            acc += srcColor.SampleLevel(linClamp, p, 0).rgb * w;
+            wsum += w;
+        }
+    float3 own = srcColor.SampleLevel(linClamp, i.uv, 0).rgb;
+    return float4(wsum > 1e-3 ? acc / wsum : own, 1.0);
+}
+
+// This eye's depth with the person's soft rim pulled to the person's depth
+// (only on the side where the person moves over the background), and the
+// background depth there for the shader to find what's behind it.
+float2 PSSoftDepth(VSOut i) : SV_Target
+{
+    float n = depthTex.SampleLevel(pointClamp, i.uv, 0);
+    float a = alphaTex.SampleLevel(linClamp, i.uv, 0);
+    if (softOn <= 0.0 || a <= 0.02 || a >= 0.98) return float2(n, -1.0);
+    float dw, dh;
+    depthTex.GetDimensions(dw, dh);
+    float px = 1.0 / dw;
+    float aL = alphaTex.SampleLevel(linClamp, i.uv - float2(2.0 * px, 0.0), 0);
+    float aR = alphaTex.SampleLevel(linClamp, i.uv + float2(2.0 * px, 0.0), 0);
+    float farDir = aR > aL ? -1.0 : 1.0;                 // toward the background
+    if (farDir != eyeSign) return float2(n, -1.0);       // the side where a gap opens: as it was
+    // The person's own depth close by (clearly the person), and the background's.
+    float nN = 0.0, nF = 1.0;
+    [unroll] for (int k = 1; k <= 8; k++)
+    {
+        float2 pn = i.uv - float2(farDir * k * 3.0 * px, 0.0);
+        float2 pf = i.uv + float2(farDir * k * 3.0 * px, 0.0);
+        if (alphaTex.SampleLevel(linClamp, pn, 0) > 0.9) nN = max(nN, depthTex.SampleLevel(pointClamp, pn, 0));
+        if (alphaTex.SampleLevel(linClamp, pf, 0) < 0.1) nF = min(nF, depthTex.SampleLevel(pointClamp, pf, 0));
+    }
+    if (nN <= n || nN - nF < 0.15 || nF >= 1.0) return float2(n, -1.0);
+    float w = saturate((a - 0.02) / 0.5) * softOn;
+    return float2(n + w * (nN - n), nF);
+}
+
 float4 PSStereo(VSOut i) : SV_Target
 {
     float2 uv = i.uv;
@@ -573,6 +640,25 @@ float4 PSStereo(VSOut i) : SV_Target
     // How far the source position moves per screen pixel: about 1 on real
     // content, near 0 where a gap is being stretched from a few pixels.
     float advance = abs(ddx(suv.x)) / max(foot.x, 1e-6);
+
+    // Soft hair edges (see PSSoftDepth): a moved rim pixel's background part
+    // is swapped for the background really behind it in this eye.
+    if (softOn > 0.0)
+    {
+        float2 sd = softTex.SampleLevel(pointClamp, suv, 0);
+        if (sd.y >= 0.0)
+        {
+            float  a   = alphaTex.SampleLevel(linClamp, suv, 0);
+            float2 ub  = float2(uv.x - eyeSign * s * (sd.y - convergence), uv.y);   // the background point behind this pixel
+            float  aub = alphaTex.SampleLevel(linClamp, ub, 0);
+            if (aub < 0.5)   // really background there (not under the person)
+            {
+                float3 bgNew = aub < 0.05 ? Fetch(ub, foot) : bgTex.SampleLevel(linClamp, ub, 0).rgb;
+                float3 bgOld = bgTex.SampleLevel(linClamp, suv, 0).rgb;
+                col = max(col + (1.0 - a) * (bgNew - bgOld) * softOn * (1.0 - smoothstep(0.3, 0.5, aub)), 0.0);
+            }
+        }
+    }
 
     // Gaps behind objects. Where the eye looks past an object at background
     // the flat picture never showed, the search lands on the steep "wall"

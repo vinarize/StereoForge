@@ -146,6 +146,8 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"steady_edges") steadyEdges = ToBool(val);
     else if (key == L"real_depth") realDepth = ToBool(val);
     else if (key == L"crop_pass") cropPass = ToBool(val);
+    else if (key == L"soft_edges") softEdges = ToBool(val);
+    else if (key == L"soft_every") softEvery = (int)ToFloat(val, (float)softEvery);
     else if (key == L"crop_size") cropSize = ToFloat(val, cropSize);
     else if (key == L"crop_every") cropEvery = (int)ToFloat(val, (float)cropEvery);
     else if (key == L"real_depth_model") realDepthModel = val;
@@ -208,6 +210,7 @@ std::wstring Config::Get(const std::wstring& key) const
     if (key == L"steady_edges") return steadyEdges ? L"true" : L"false";
     if (key == L"real_depth")   return realDepth ? L"true" : L"false";
     if (key == L"crop_pass")    return cropPass ? L"true" : L"false";
+    if (key == L"soft_edges")   return softEdges ? L"true" : L"false";
     if (key == L"roundness")    return f(roundness, L"%.2f");
     return {};
 }
@@ -219,7 +222,7 @@ const std::vector<std::wstring>& Config::ProfileKeys()
         L"edge_sigma", L"steps", L"depth_max_rate", L"render_scale", L"swap_eyes", L"sbs", L"game_depth",
         L"keyboard_hook", L"game_depth_scale", L"game_depth_smoothing", L"gun_pop", L"gun_range",
         L"near_range", L"flat_top", L"flat_bottom", L"flat_rects", L"dominant_eye", L"edge_fade", L"hud_depth",
-        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"edge_smooth", L"motion_comp", L"gap_memory", L"real_depth", L"roundness", L"crop_pass", L"steady_edges" };
+        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"edge_smooth", L"motion_comp", L"gap_memory", L"real_depth", L"roundness", L"crop_pass", L"steady_edges", L"soft_edges" };
     return keys;
 }
 
@@ -255,6 +258,7 @@ void Config::Clamp()
     realDepthEvery = std::clamp(realDepthEvery, 0.5f, 10.0f);
     cropSize    = std::clamp(cropSize, 0.3f, 0.8f);
     cropEvery   = std::clamp(cropEvery, 1, 4);
+    softEvery   = std::clamp(softEvery, 1, 4);
     depthCurve  = std::clamp(depthCurve, 0.2f, 5.0f);
     temporal    = std::clamp(temporal, 0.0f, 0.9f);
     edgeSigma   = std::clamp(edgeSigma, 0.01f, 1.0f);
@@ -507,6 +511,11 @@ bool Config::Save(const std::wstring& path) const
         "crop_pass = %s\n"
         "crop_size = %.2f\n"
         "crop_every = %d\n"
+        "# Soft hair edges (AI depth): a matting model (MODNet, 26 MB, downloaded from the tray menu) finds how\n"
+        "# much of each pixel is a person, so hair moves with the person and the right background shows\n"
+        "# through it in the shifted eye. People only. soft_every: on every Nth depth map. Costs GPU time.\n"
+        "soft_edges = %s\n"
+        "soft_every = %d\n"
         "# Minutes with 3D off before the depth model is unloaded to free graphics memory (0 = never).\n"
         "idle_unload_minutes = %d\n"
         "\n"
@@ -517,7 +526,7 @@ bool Config::Save(const std::wstring& path) const
         nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, Narrow(srPath).c_str(), b(showStats),
         dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeGrow, edgeSmooth, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs", b(motionComp), b(gapMemory), b(steadyEdges),
         b(realDepth), Narrow(realDepthModel).c_str(), roundness, ipdMm, screenWidthMm, realDepthEvery,
-        b(cropPass), cropSize, cropEvery,
+        b(cropPass), cropSize, cropEvery, b(softEdges), softEvery,
         idleUnloadMinutes, gpuIndex);
 
     if (!extraLines.empty())

@@ -50,8 +50,10 @@ namespace
         float memOn;
         float cropOn;          // close-up depth: weight (0..1), plus 2 with motion compensation
         float cropRect[4];     // close-up depth: x, y, width, height
+        float softOn;          // soft hair edges: how much (0..1)
+        float pad3[3];
     };
-    static_assert(sizeof(Params) == 272, "Params must match the shader's cbuffer");
+    static_assert(sizeof(Params) == 288, "Params must match the shader's cbuffer");
 
     int Round14(float v) { return std::max(14, (int)std::lround(v / 14.0f) * 14); }
 
@@ -195,18 +197,19 @@ bool Renderer::LoadShaders(const std::wstring& file)
         return true;
     };
 
-    ComPtr<ID3DBlob> vs, down, up, stereo, game, sbs, grow, motion, warp, vsmooth, memup, global, steady;
+    ComPtr<ID3DBlob> vs, down, up, stereo, game, sbs, grow, motion, warp, vsmooth, memup, global, steady, mattebg, softd;
     if (!compile("VSFull", "vs_5_0", vs) || !compile("PSDownscale", "ps_5_0", down) ||
         !compile("PSUpsample", "ps_5_0", up) || !compile("PSStereo", "ps_5_0", stereo) ||
         !compile("PSGameDepth", "ps_5_0", game) || !compile("PSCopySBS", "ps_5_0", sbs) ||
         !compile("PSGrowDepth", "ps_5_0", grow) || !compile("PSMotion", "ps_5_0", motion) ||
         !compile("PSWarpDepth", "ps_5_0", warp) || !compile("PSSmoothDepthV", "ps_5_0", vsmooth) ||
         !compile("PSMemUpdate", "ps_5_0", memup) || !compile("PSGlobalMotion", "ps_5_0", global) ||
-        !compile("PSSteady", "ps_5_0", steady))
+        !compile("PSSteady", "ps_5_0", steady) ||
+        !compile("PSMatteBg", "ps_5_0", mattebg) || !compile("PSSoftDepth", "ps_5_0", softd))
         return false;
 
     ComPtr<ID3D11VertexShader> nvs;
-    ComPtr<ID3D11PixelShader> nd, nu, ns, ng, nc, ngr, nm, nw, nv, nmu, ngl, nst;
+    ComPtr<ID3D11PixelShader> nd, nu, ns, ng, nc, ngr, nm, nw, nv, nmu, ngl, nst, nmb, nsd;
     if (FAILED(m_dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, nvs.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(down->GetBufferPointer(), down->GetBufferSize(), nullptr, nd.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(up->GetBufferPointer(), up->GetBufferSize(), nullptr, nu.GetAddressOf())) ||
@@ -219,12 +222,14 @@ bool Renderer::LoadShaders(const std::wstring& file)
         FAILED(m_dev->CreatePixelShader(vsmooth->GetBufferPointer(), vsmooth->GetBufferSize(), nullptr, nv.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(memup->GetBufferPointer(), memup->GetBufferSize(), nullptr, nmu.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(global->GetBufferPointer(), global->GetBufferSize(), nullptr, ngl.GetAddressOf())) ||
-        FAILED(m_dev->CreatePixelShader(steady->GetBufferPointer(), steady->GetBufferSize(), nullptr, nst.GetAddressOf())))
+        FAILED(m_dev->CreatePixelShader(steady->GetBufferPointer(), steady->GetBufferSize(), nullptr, nst.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(mattebg->GetBufferPointer(), mattebg->GetBufferSize(), nullptr, nmb.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(softd->GetBufferPointer(), softd->GetBufferSize(), nullptr, nsd.GetAddressOf())))
     {
         m_shaderError = "creating shaders failed";
         return false;
     }
-    m_vs = nvs; m_psDown = nd; m_psUp = nu; m_psStereo = ns; m_psGame = ng; m_psCopySbs = nc; m_psGrow = ngr; m_psMotion = nm; m_psWarp = nw; m_psSmoothV = nv; m_psMemUpdate = nmu; m_psGlobal = ngl; m_psSteady = nst;
+    m_vs = nvs; m_psDown = nd; m_psUp = nu; m_psStereo = ns; m_psGame = ng; m_psCopySbs = nc; m_psGrow = ngr; m_psMotion = nm; m_psWarp = nw; m_psSmoothV = nv; m_psMemUpdate = nmu; m_psGlobal = ngl; m_psSteady = nst; m_psMatteBg = nmb; m_psSoftDepth = nsd;
     Log("Shaders loaded (edge refinement: 4 halvings + 2 false-position; 2+2 on a dominant eye)");
     return true;
 }
@@ -238,6 +243,10 @@ void Renderer::ReleaseFrameResources()
     m_memW = m_memH = 0;
     for (int k = 0; k < 2; ++k) { m_steady[k].Reset(); m_steadyRtv[k].Reset(); m_steadySrv[k].Reset(); }
     m_steadyW = m_steadyH = 0; m_haveSteady = false;
+    m_alphaLow.Reset(); m_alphaLowSrv.Reset(); m_alphaWarp.Reset(); m_alphaWarpSrv.Reset(); m_alphaWarpRtv.Reset();
+    m_bgLow.Reset(); m_bgLowSrv.Reset(); m_bgLowRtv.Reset();
+    for (int k = 0; k < 2; ++k) { m_soft[k].Reset(); m_softSrv[k].Reset(); m_softRtv[k].Reset(); }
+    m_alphaW = m_alphaH = 0; m_softW = m_softH = 0; m_haveAlpha = false; m_softWeight = 0.0f; m_alphaTag = -100;
     m_testScene = false;
     m_small.Reset(); m_smallRtv.Reset(); m_smallW = m_smallH = 0; m_pendingSlot = -1;
     for (int i = 0; i < kRing; ++i) { m_staging[i].Reset(); m_slotFrame[i] = -1; }
@@ -320,6 +329,61 @@ bool Renderer::EnsureSteady()
         }
     m_steadyW = m_fullW; m_steadyH = m_fullH;
     return true;
+}
+
+// Soft hair edges: this eye's depth textures at the depth's full size.
+bool Renderer::EnsureSoftFull()
+{
+    if (m_soft[0] && m_softW == m_fullW && m_softH == m_fullH) return true;
+    for (int k = 0; k < 2; ++k) { m_soft[k].Reset(); m_softSrv[k].Reset(); m_softRtv[k].Reset(); }
+    m_softW = m_softH = 0;
+    for (int k = 0; k < 2; ++k)
+        if (FAILED(MakeTexture(m_dev.Get(), m_fullW, m_fullH, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                               D3D11_USAGE_DEFAULT, 0, 0, m_soft[k].GetAddressOf())) ||
+            FAILED(m_dev->CreateRenderTargetView(m_soft[k].Get(), nullptr, m_softRtv[k].GetAddressOf())) ||
+            FAILED(m_dev->CreateShaderResourceView(m_soft[k].Get(), nullptr, m_softSrv[k].GetAddressOf())))
+        {
+            m_soft[0].Reset();
+            return false;
+        }
+    m_softW = m_fullW; m_softH = m_fullH;
+    return true;
+}
+
+// The matting model's picture: 1024 wide, the height to the picture's shape
+// in steps of 32 (what MODNet needs). The depth model's picture as it is if
+// it's that size already, else resized here.
+void Renderer::SubmitMatte(const uint8_t* data, size_t pitch, int w, int h, long long tag, const Config& cfg)
+{
+    const unsigned every = (unsigned)std::max(1, cfg.softEvery);
+    if (m_softCounter++ % every != 0) return;
+    if (!m_matteEng || !m_matteEng->Ready() || m_matteEng->Busy() || w <= 0 || h <= 0) return;
+    const int tw = 1024;
+    const int th = std::max(32, (int)std::lround((float)tw * h / w / 32.0f) * 32);
+    if (w == tw && h == th) { m_matteEng->Submit(data, pitch, w, h, tag); return; }
+    m_matteIn.resize((size_t)tw * th * 4);
+    for (int y = 0; y < th; ++y)
+    {
+        const float sy = std::clamp((y + 0.5f) * h / th - 0.5f, 0.0f, (float)(h - 1));
+        const int y0 = (int)sy, y1 = std::min(h - 1, y0 + 1);
+        const float fy = sy - y0;
+        const uint8_t* r0 = data + (size_t)y0 * pitch;
+        const uint8_t* r1 = data + (size_t)y1 * pitch;
+        uint8_t* o = &m_matteIn[(size_t)y * tw * 4];
+        for (int x = 0; x < tw; ++x)
+        {
+            const float sx = std::clamp((x + 0.5f) * w / tw - 0.5f, 0.0f, (float)(w - 1));
+            const int x0 = (int)sx, x1 = std::min(w - 1, x0 + 1);
+            const float fx = sx - x0;
+            for (int k = 0; k < 4; ++k)
+            {
+                const float a = r0[x0 * 4 + k] + (r0[x1 * 4 + k] - r0[x0 * 4 + k]) * fx;
+                const float b = r1[x0 * 4 + k] + (r1[x1 * 4 + k] - r1[x0 * 4 + k]) * fx;
+                o[x * 4 + k] = (uint8_t)(a + (b - a) * fy + 0.5f);
+            }
+        }
+    }
+    m_matteEng->Submit(m_matteIn.data(), (size_t)tw * 4, tw, th, tag);
 }
 
 bool Renderer::EnsureMotion(int mw, int mh, int lowW, int lowH)
@@ -689,6 +753,7 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     p.edgeGrow = m_guideW > 0 ? std::min(8.0f, std::round(cfg.edgeGrow * (float)m_fullW / (float)m_guideW)) : 0.0f;
     p.memOn = m_memActive ? 1.0f : 0.0f;
     p.cropOn = m_paramCropOn;
+    p.softOn = m_paramSoftOn;
     p.cropRect[0] = m_cropShow.x; p.cropRect[1] = m_cropShow.y; p.cropRect[2] = m_cropShow.w; p.cropRect[3] = m_cropShow.h;
     p.edgeSmooth = m_guideH > 0 ? std::min(8.0f, cfg.edgeSmooth * (float)m_fullH / (float)m_guideH) : 0.0f;
     {
@@ -707,8 +772,8 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
 void Renderer::Draw(ID3D11RenderTargetView* rtv, float x, float y, float w, float h,
                     ID3D11PixelShader* ps, ID3D11ShaderResourceView* const* srvs, UINT count)
 {
-    ID3D11ShaderResourceView* none[13] = {};
-    m_ctx->PSSetShaderResources(0, 13, none);   // nothing bound for reading may be drawn into
+    ID3D11ShaderResourceView* none[16] = {};
+    m_ctx->PSSetShaderResources(0, 16, none);   // nothing bound for reading may be drawn into
     ID3D11RenderTargetView* rtvs[2] = { rtv, m_secondRtv };
     m_ctx->OMSetRenderTargets(m_secondRtv ? 2 : 1, rtvs, nullptr);
     D3D11_VIEWPORT vp{ x, y, w, h, 0.0f, 1.0f };
@@ -777,6 +842,8 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     // Close-up depth: a second run of the depth model on a crop around the subject.
     const bool cropWanted = cfg.cropPass && m_cropEng && m_cropEng->Ready() && !m_gameLive && !m_testScene && EnsureCropSmall(mw, mh);
     if (!cropWanted) { m_cropWeight = 0.0f; m_cropResWaiting = false; }
+    const bool softWanted = cfg.softEdges && m_matteEng && m_matteEng->Ready() && !m_gameLive && !m_testScene;
+    if (!softWanted) m_softWeight = 0.0f;
 
     // 1. Feed the depth model every frame: shrink this frame into the ring, then
     //    hand over the newest earlier copy the GPU has finished. The engine
@@ -808,6 +875,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
                 const bool cal = m_metric && cfg.realDepth && m_metric->Due();
                 depth.Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_pendingSrc, cal);
                 if (cal) m_metric->Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_pendingSrc);
+                if (softWanted) SubmitMatte(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_pendingSrc, cfg);
                 m_ctx->Unmap(m_staging[m_pendingSlot].Get(), 0);
                 if (cropWanted && m_cropSlotFrame[0] == m_pendingSrc) SubmitCrop(0, mw, mh, m_pendingSrc, cfg);
                 m_pendingSlot = -1;
@@ -852,6 +920,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
                 const bool cal = m_metric && cfg.realDepth && m_metric->Due();
                 depth.Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_slotSrc[s], cal);
                 if (cal) m_metric->Submit(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_slotSrc[s]);
+                if (softWanted) SubmitMatte(static_cast<const uint8_t*>(ms.pData), ms.RowPitch, mw, mh, m_slotSrc[s], cfg);
                 m_ctx->Unmap(m_staging[s].Get(), 0);
                 if (cropWanted && m_cropSlotFrame[s] == m_slotFrame[s]) SubmitCrop(s, mw, mh, m_slotSrc[s], cfg);
             }
@@ -910,6 +979,50 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         // faded in and out over a few frames.
         const float target = (m_cropDepthSrv && m_cropGuideSrv && m_cropShowTag >= m_lastFullTag - 2 && m_cropShowTag <= m_lastFullTag) ? 1.0f : 0.0f;
         m_cropWeight += std::clamp(target - m_cropWeight, -0.15f, 0.15f);
+    }
+    // Soft hair edges: a new matte?
+    if (softWanted)
+    {
+        DepthResult ar;
+        if (m_matteEng->Take(ar) && ar.w > 0 && ar.h > 0)
+        {
+            if (ar.w != m_alphaW || ar.h != m_alphaH || !m_alphaLow)
+            {
+                m_alphaLow.Reset(); m_alphaLowSrv.Reset(); m_alphaWarp.Reset(); m_alphaWarpSrv.Reset(); m_alphaWarpRtv.Reset();
+                m_bgLow.Reset(); m_bgLowSrv.Reset(); m_bgLowRtv.Reset();
+                m_haveAlpha = false;
+                const bool ok =
+                    SUCCEEDED(MakeTexture(m_dev.Get(), ar.w, ar.h, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DYNAMIC,
+                                          D3D11_CPU_ACCESS_WRITE, 0, m_alphaLow.GetAddressOf())) &&
+                    SUCCEEDED(m_dev->CreateShaderResourceView(m_alphaLow.Get(), nullptr, m_alphaLowSrv.GetAddressOf())) &&
+                    SUCCEEDED(MakeTexture(m_dev.Get(), ar.w, ar.h, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                                          D3D11_USAGE_DEFAULT, 0, 0, m_alphaWarp.GetAddressOf())) &&
+                    SUCCEEDED(m_dev->CreateRenderTargetView(m_alphaWarp.Get(), nullptr, m_alphaWarpRtv.GetAddressOf())) &&
+                    SUCCEEDED(m_dev->CreateShaderResourceView(m_alphaWarp.Get(), nullptr, m_alphaWarpSrv.GetAddressOf())) &&
+                    SUCCEEDED(MakeTexture(m_dev.Get(), ar.w, ar.h, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                                          D3D11_USAGE_DEFAULT, 0, 0, m_bgLow.GetAddressOf())) &&
+                    SUCCEEDED(m_dev->CreateRenderTargetView(m_bgLow.Get(), nullptr, m_bgLowRtv.GetAddressOf())) &&
+                    SUCCEEDED(m_dev->CreateShaderResourceView(m_bgLow.Get(), nullptr, m_bgLowSrv.GetAddressOf()));
+                if (ok) { m_alphaW = ar.w; m_alphaH = ar.h; }
+                else { m_alphaLow.Reset(); m_alphaW = m_alphaH = 0; }
+            }
+            D3D11_MAPPED_SUBRESOURCE ms{};
+            if (m_alphaLow && SUCCEEDED(m_ctx->Map(m_alphaLow.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)))
+            {
+                for (int y = 0; y < ar.h; ++y)
+                {
+                    float* dst = (float*)((uint8_t*)ms.pData + (size_t)y * ms.RowPitch);
+                    const float* src = &ar.depth[(size_t)y * ar.w];
+                    for (int x = 0; x < ar.w; ++x) dst[x] = std::clamp(src[x], 0.0f, 1.0f);
+                }
+                m_ctx->Unmap(m_alphaLow.Get(), 0);
+                m_alphaTag = ar.tag;
+                m_haveAlpha = true;
+            }
+        }
+        // In use while the matte is from (nearly) the depth map's frame; faded in and out.
+        const float target = (m_haveAlpha && m_alphaTag >= m_lastFullTag - 2 && m_alphaTag <= m_lastFullTag + 1) ? 1.0f : 0.0f;
+        m_softWeight += std::clamp(target - m_softWeight, -0.15f, 0.15f);
     }
 
     // 2c. Motion compensation: move the depth (made from an earlier frame) to
@@ -1051,6 +1164,27 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         m_havePrevCur = true;
     }
 
+    // 3f. Soft hair edges: the matte moved with the picture like the depth
+    // (motion compensation), and the background colour around people's edges.
+    m_softFrame = false;
+    m_alphaUse = nullptr;
+    if (softWanted && m_softWeight > 0.01f && m_haveAlpha && m_haveDepth && !showDepth && m_psSoftDepth && m_psMatteBg && EnsureSoftFull())
+    {
+        m_alphaUse = m_alphaLowSrv.Get();
+        if (m_mcActive)
+        {
+            SetParams(1.0f / m_lowW, 1.0f / m_lowH, 1.0f / mw, 1.0f / mh, 0, cfg, false);
+            ID3D11ShaderResourceView* w[5] = { nullptr, m_alphaLowSrv.Get(), m_guideSrv.Get(), m_curSrv.Get(), m_motionSrv.Get() };
+            Draw(m_alphaWarpRtv.Get(), 0, 0, (float)m_alphaW, (float)m_alphaH, m_psWarp.Get(), w, 5);
+            m_alphaUse = m_alphaWarpSrv.Get();
+        }
+        SetParams(0, 0, 0, 0, 0, cfg, false);
+        ID3D11ShaderResourceView* b[14] = { m_srcSrgb.Get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, m_alphaUse };
+        Draw(m_bgLowRtv.Get(), 0, 0, (float)m_alphaW, (float)m_alphaH, m_psMatteBg.Get(), b, 14);
+        m_softFrame = true;
+    }
+
     m_gt.Mark(m_ctx.Get(), GT_MEMORY);
 
     // 4. Both eyes, side by side.
@@ -1177,11 +1311,29 @@ void Renderer::DrawEyes(const Config& cfg, bool showDepth, ID3D11ShaderResourceV
         const float dom = m_domOverride >= 0.0f ? m_domOverride : cfg.dominance;
         m_eyeScale = cfg.dominantEye == 0 ? 1.0f
                    : ((cfg.dominantEye == 1) == leftView ? 2.0f * (1.0f - dom) : 2.0f * dom);
+        ID3D11ShaderResourceView* eyeDepth = stereoDepth;
+        const bool soft = m_softFrame && !showDepth && m_eyeScale > 0.0f;
+        m_paramSoftOn = soft ? m_softWeight : 0.0f;
         SetParams(m_lowW ? 1.0f / m_lowW : 0, m_lowH ? 1.0f / m_lowH : 0, 0, 0, sign, cfg, showDepth);
-        ID3D11ShaderResourceView* srvs[7] = { m_srcSrgb.Get(), stereoDepth, nullptr, nullptr, nullptr,
-                                              m_memActive ? m_memSrv[m_memIdx].Get() : nullptr,
-                                              m_memActive ? m_memKSrv[m_memIdx].Get() : nullptr };
-        Draw(m_outRtv.Get(), (float)(eye * eyeW), 0, (float)eyeW, (float)eyeH, m_psStereo.Get(), srvs, 2);
+        if (soft)
+        {
+            // This eye's depth with people's soft rims (only the side this eye
+            // sees them move over the background).
+            ID3D11ShaderResourceView* sd[14] = { nullptr, stereoDepth, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                                 nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, m_alphaUse };
+            Draw(m_softRtv[eye].Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psSoftDepth.Get(), sd, 14);
+            eyeDepth = m_softSrv[eye].Get();
+        }
+        // (The background memory's textures at t5/t6: before v53 these weren't
+        // bound, so the memory never reached the eyes.)
+        ID3D11ShaderResourceView* srvs[16] = { m_srcSrgb.Get(), eyeDepth, nullptr, nullptr, nullptr,
+                                               m_memActive ? m_memSrv[m_memIdx].Get() : nullptr,
+                                               m_memActive ? m_memKSrv[m_memIdx].Get() : nullptr,
+                                               nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                               soft ? m_alphaUse : nullptr, soft ? m_softSrv[eye].Get() : nullptr,
+                                               soft ? m_bgLowSrv.Get() : nullptr };
+        Draw(m_outRtv.Get(), (float)(eye * eyeW), 0, (float)eyeW, (float)eyeH, m_psStereo.Get(), srvs, soft ? 16 : 7);
+        m_paramSoftOn = 0.0f;
     }
     m_eyeScale = 1.0f;
 }

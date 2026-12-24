@@ -79,7 +79,7 @@ private:
     std::wstring m_adapterName;
 
     ComPtr<ID3D11VertexShader> m_vs;
-    ComPtr<ID3D11PixelShader>  m_psDown, m_psUp, m_psStereo, m_psGame, m_psCopySbs, m_psGrow, m_psMotion, m_psWarp, m_psSmoothV, m_psMemUpdate, m_psGlobal, m_psSteady;
+    ComPtr<ID3D11PixelShader>  m_psDown, m_psUp, m_psStereo, m_psGame, m_psCopySbs, m_psGrow, m_psMotion, m_psWarp, m_psSmoothV, m_psMemUpdate, m_psGlobal, m_psSteady, m_psMatteBg, m_psSoftDepth;
     bool m_gameLive = false;
     float m_eyeScale = 1.0f;
     bool  m_previewShifted = false;   // both halves show the shifted eye (flat), for tuning
@@ -90,6 +90,9 @@ public:
     void SetMetric(class MetricCalibrator* m) { m_metric = m; }
     // Close-up depth: the second depth engine (same model) for the crop pass (null: none).
     void SetCropEngine(DepthEngine* e) { m_cropEng = e; }
+    // Soft hair edges: the matting model's engine (null: none).
+    void SetMatteEngine(DepthEngine* e) { m_matteEng = e; }
+    bool SoftActive() const { return m_softWeight > 0.5f; }
     // GPU timers for the stats: the stages of a frame.
     enum { GT_SHRINK, GT_DEPTHIN, GT_UPSAMPLE, GT_EDGES, GT_MEMORY, GT_EYES };
     GpuTimer& Timer() { return m_gt; }
@@ -192,6 +195,22 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     int m_steadyIdx = 0;
     bool m_haveSteady = false, m_steadyActive = false;
     bool EnsureSteady();
+    // Soft hair edges
+    DepthEngine* m_matteEng = nullptr;
+    ComPtr<ID3D11Texture2D> m_alphaLow, m_alphaWarp, m_bgLow, m_soft[2];
+    ComPtr<ID3D11ShaderResourceView> m_alphaLowSrv, m_alphaWarpSrv, m_bgLowSrv, m_softSrv[2];
+    ComPtr<ID3D11RenderTargetView> m_alphaWarpRtv, m_bgLowRtv, m_softRtv[2];
+    int m_alphaW = 0, m_alphaH = 0;
+    UINT m_softW = 0, m_softH = 0;
+    long long m_alphaTag = -100;
+    bool m_haveAlpha = false;
+    float m_softWeight = 0.0f, m_paramSoftOn = 0.0f;
+    unsigned m_softCounter = 0;
+    std::vector<uint8_t> m_matteIn;
+    ID3D11ShaderResourceView* m_alphaUse = nullptr;   // this frame's matte (moved with the picture, or as it came)
+    bool m_softFrame = false;                         // soft edges drawn this frame
+    void SubmitMatte(const uint8_t* data, size_t pitch, int w, int h, long long tag, const Config& cfg);
+    bool EnsureSoftFull();
     bool m_memActive = false;
     ID3D11RenderTargetView* m_secondRtv = nullptr;   // a second target for the next Draw (memory update)
     LARGE_INTEGER m_lastFeed{};      // when the depth engine was last fed
