@@ -13,7 +13,7 @@ cbuffer Params : register(b0)
     int    showDepth;    // 1: show the depth map instead of the picture
     float  hasDepth;     // 0 until the first depth map arrives
     float  gameScale;    // game depth: how fast nearness falls off with distance (smaller = more depth up close)
-    float  depthCurve;   // game depth: >1 pushes more of the scene back
+    float  depthCurve;   // game depth (AI depth gets it in depth.cpp): >1 pushes more of the scene back, <1 brings it forward
     float  gameSmooth;   // game depth: how much of the last frame's depth to keep (0 = none)
     float  gunPop;       // game depth: extra pop-out for things right in front of the camera (the gun)
     float  gunRange;     // game depth: how far that reaches (fraction of the far plane)

@@ -1158,7 +1158,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         m_softFrame = true;
     }
 
-    m_gt.Mark(m_ctx.Get(), GT_MEMORY);
+    m_gt.Mark(m_ctx.Get(), GT_STEADY);
 
     // 4. Both eyes, side by side.
     DrawEyes(cfg, showDepth, stereoDepth, eyeW, eyeH);

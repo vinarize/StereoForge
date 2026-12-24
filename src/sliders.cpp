@@ -9,8 +9,8 @@
 namespace
 {
     // Each slider runs 0..1000 and maps to a setting.
-    enum { kDepth, kPop, kGun, kSpread, kShimmer, kSmooth, kFlat, kScale, kRate, kSteps, kHud, kEdge, kGhost, kDom, kGap, kSharp, kRound, kCount };
-    const wchar_t* kNames[kCount] = { L"3D depth", L"Pop-out", L"Close-up pop-out (gun, near objects)", L"Game depth: near / far", L"Game depth: shimmer smoothing", L"AI depth smoothing", L"AI depth: keep the bottom flat (subtitles)",
+    enum { kDepth, kPop, kGun, kCurve, kSpread, kShimmer, kSmooth, kFlat, kScale, kRate, kSteps, kHud, kEdge, kGhost, kDom, kGap, kSharp, kRound, kCount };
+    const wchar_t* kNames[kCount] = { L"3D depth", L"Pop-out", L"Close-up pop-out (gun, near objects)", L"Depth spread: left = more 3D in the scenery", L"Game depth: near / far", L"Game depth: shimmer smoothing", L"AI depth smoothing", L"AI depth: keep the bottom flat (subtitles)",
                                      L"Speed: eye resolution (set when you let go)", L"Speed: AI depth updates a second", L"Quality: search steps (cleaner outlines)",
                                      L"HUD depth (in front of the screen)", L"Edge fade (floating window)", L"Ghosting reduction",
                                      L"Dominant eye: the other eye's share of the 3D", L"Gap filling behind objects", L"Sharpen the shifted eye",
@@ -27,6 +27,12 @@ namespace
     // Game depth spread: 0.005 .. 1 on a log scale; the slider's left = more depth up close.
     float SpreadFrom(int p) { return 0.005f * std::pow(200.0f, (float)p / kRange); }
     int SpreadTo(float v) { return (int)std::lround(std::log(std::max(v, 0.005f) / 0.005f) / std::log(200.0f) * kRange); }
+    // Depth spread (depth_curve): 0.4 .. 2.5 on a log scale, 1 in the middle.
+    // Below 1 lifts the far scenery out of the back of the range, so it gets
+    // more of the 3D and the step up to the gun or other close-ups is smaller
+    // (less for the shifted eye to make up at their outlines).
+    float CurveFrom(int p) { return 0.4f * std::pow(6.25f, (float)p / kRange); }
+    int CurveTo(float v) { return (int)std::lround(std::log(std::clamp(v, 0.4f, 2.5f) / 0.4f) / std::log(6.25f) * kRange); }
     // Gun pop-out: 0 .. 1.
     float GunFrom(int p) { return (float)p / kRange; }
     int GunTo(float v) { return (int)std::lround(v * kRange); }
@@ -143,7 +149,7 @@ void SliderPanel::Create(HINSTANCE inst)
 void SliderPanel::Refresh()
 {
     if (!m_hwnd || !m_cfg) return;
-    const int pos[kCount] = { DepthTo(m_cfg->strength), PopTo(1.0f - m_cfg->convergence), GunTo(m_cfg->gunPop),
+    const int pos[kCount] = { DepthTo(m_cfg->strength), PopTo(1.0f - m_cfg->convergence), GunTo(m_cfg->gunPop), CurveTo(m_cfg->depthCurve),
                               SpreadTo(m_cfg->gameDepthScale), ShimTo(m_cfg->gameDepthSmoothing), SmoothTo(m_cfg->temporal), FlatTo(m_cfg->flatBottom),
                               ScaleTo(m_cfg->renderScale), RateTo(m_cfg->depthMaxRate), StepsTo(m_cfg->steps),
                               HudTo(m_cfg->hudDepth), EdgeTo(m_cfg->edgeFade), GhostTo(m_cfg->ghostReduce),
@@ -163,6 +169,10 @@ void SliderPanel::UpdateLabels()
     SetWindowTextW(m_value[kPop], t);
     swprintf(t, 64, L"%.0f%%", m_cfg->gunPop * 100.0f);
     SetWindowTextW(m_value[kGun], t);
+    if (m_cfg->realDepth) swprintf(t, 64, L"%.2f (real-world on)", m_cfg->depthCurve);
+    else if (std::fabs(m_cfg->depthCurve - 1.0f) < 0.02f) wcscpy_s(t, L"1.00 (even)");
+    else swprintf(t, 64, L"%.2f", m_cfg->depthCurve);
+    SetWindowTextW(m_value[kCurve], t);
     swprintf(t, 64, L"%.3f", m_cfg->gameDepthScale);
     SetWindowTextW(m_value[kSpread], t);
     swprintf(t, 64, L"%.2f", m_cfg->gameDepthSmoothing);
@@ -211,6 +221,7 @@ void SliderPanel::ReadSlider(int i, bool save)
     case kPop:    m_cfg->convergence = 1.0f - PopFrom(p); break;
     case kSpread: m_cfg->gameDepthScale = SpreadFrom(p); break;
     case kGun:    m_cfg->gunPop = GunFrom(p); break;
+    case kCurve:  m_cfg->depthCurve = CurveFrom(p); break;
     case kShimmer: m_cfg->gameDepthSmoothing = ShimFrom(p); break;
     case kSmooth: m_cfg->temporal = SmoothFrom(p); break;
     case kFlat:   m_cfg->flatBottom = FlatFrom(p); break;
@@ -258,6 +269,7 @@ LRESULT CALLBACK SliderPanel::Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             self->m_cfg->temporal = d.temporal;
             self->m_cfg->gameDepthSmoothing = d.gameDepthSmoothing;
             self->m_cfg->gunPop = d.gunPop;
+            self->m_cfg->depthCurve = d.depthCurve;
             self->m_cfg->flatBottom = d.flatBottom;
             self->m_cfg->renderScale = d.renderScale;
             self->m_cfg->depthMaxRate = d.depthMaxRate;

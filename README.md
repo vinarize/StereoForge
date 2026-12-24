@@ -266,6 +266,11 @@ It won't for games with anti-cheat.
   so silhouettes stay steady.
 - **Edge fade** (sliders, `edge_fade`): a "floating window" that fades each eye's outer edge, so
   things popping out at the sides aren't cut off by a border behind them.
+- **Depth spread** (sliders, `depth_curve`, 1 by default, 0.4 to 2.5): left of the middle lifts the far scenery
+  so it gets more of the 3D, and the jump up to the gun or other close-ups gets smaller, so there's less for the
+  shifted eye to make up around their outlines. Good for shooters, where the gun otherwise takes most of the depth.
+  Right of the middle pushes the scenery back. With real-world depth on, that sets the depth's shape instead and
+  this slider has no effect.
 - **HUD depth** (sliders, `hud_depth`): puts the flat HUD a little in front of the screen instead of at it.
 - **Ghosting reduction** (sliders, `ghost_reduction`): lifts pure black and softens the brightest
   highlights, so less of one eye's picture shows faintly in the other.

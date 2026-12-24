@@ -2501,10 +2501,10 @@ namespace
                 else if (g.gameDepth.Live()) Log("%.0f fps, game depth", g.fps);
                 else Log("%.0f fps, depth %.0f updates/s, depth model %.1f ms", g.fps, depthRate, g.depth.AverageMs());
                 if (gt.Have())
-                    Log("  GPU: about %.0f%% of the card - frame %.2f ms x %.0f/s (shrink %.2f, depth in %.2f, edges %.2f + %.2f, memory %.2f, eyes %.2f), "
+                    Log("  GPU: about %.0f%% of the card - frame %.2f ms x %.0f/s (shrink %.2f, depth in %.2f, edges %.2f + %.2f, steady/soft %.2f, eyes %.2f), "
                         "weave %.2f ms, depth model %.0f%%, close-up %.0f%%, real-world %.0f%%",
                         gAll / 10.0f, gt.TotalMs(), g.fps, gt.Ms(Renderer::GT_SHRINK), gt.Ms(Renderer::GT_DEPTHIN),
-                        gt.Ms(Renderer::GT_UPSAMPLE), gt.Ms(Renderer::GT_EDGES), gt.Ms(Renderer::GT_MEMORY), gt.Ms(Renderer::GT_EYES),
+                        gt.Ms(Renderer::GT_UPSAMPLE), gt.Ms(Renderer::GT_EDGES), gt.Ms(Renderer::GT_STEADY), gt.Ms(Renderer::GT_EYES),
                         g.weaveTimer.TotalMs(), gDepth / 10.0f, gCrop / 10.0f, gMetric / 10.0f);
                 if (gMatte > 0.0f) Log("  GPU: soft hair edges (MODNet) %.1f ms x %.0f/s = %.0f%%", g.matte.AverageMs(), matteRate, gMatte / 10.0f);
             }
@@ -2528,11 +2528,11 @@ namespace
                     swprintf_s(gpuLine,
                         L"about %.0f%% of the card's time\n"
                         L"  frame %.2f ms x %.0f/s = %.0f%%: shrink %.2f, depth in %.2f,\n"
-                        L"  edges %.2f + %.2f, memory %.2f, 3D eyes %.2f\n"
+                        L"  edges %.2f + %.2f, steady edges + soft hair %.2f, 3D eyes %.2f\n"
                         L"  Leia weave %.2f ms x %.0f/s = %.0f%%%ls",
                         gAll / 10.0f, gt.TotalMs(), g.fps, gFrame / 10.0f,
                         gt.Ms(Renderer::GT_SHRINK), gt.Ms(Renderer::GT_DEPTHIN), gt.Ms(Renderer::GT_UPSAMPLE), gt.Ms(Renderer::GT_EDGES),
-                        gt.Ms(Renderer::GT_MEMORY), gt.Ms(Renderer::GT_EYES),
+                        gt.Ms(Renderer::GT_STEADY), gt.Ms(Renderer::GT_EYES),
                         g.weaveTimer.TotalMs(), weaveRate, gWeave / 10.0f, models);
                 }
                 if (g.direct)
@@ -2780,7 +2780,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v55e starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v55f starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

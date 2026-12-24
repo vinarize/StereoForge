@@ -93,7 +93,7 @@ public:
     void SetMatteEngine(DepthEngine* e) { m_matteEng = e; }
     bool SoftActive() const { return m_softWeight > 0.5f; }
     // GPU timers for the stats: the stages of a frame.
-    enum { GT_SHRINK, GT_DEPTHIN, GT_UPSAMPLE, GT_EDGES, GT_MEMORY, GT_EYES };
+    enum { GT_SHRINK, GT_DEPTHIN, GT_UPSAMPLE, GT_EDGES, GT_STEADY, GT_EYES };
     GpuTimer& Timer() { return m_gt; }
     // For the stats: is the close-up depth in use, its fit, the crop.
     bool CropActive() const { return m_cropWeight > 0.5f; }
