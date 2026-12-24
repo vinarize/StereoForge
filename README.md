@@ -134,7 +134,8 @@ They're kept at the end of the settings file as `[game: program.exe]` sections, 
 
 - Tray menu > **Quality / speed preset**: Quality, Balanced or Performance set the model, depth
   size, depth update rate, eye resolution and search steps in one go (for this game only, if it
-  has its own settings).
+  has its own settings). Quality uses Depth Anything 3 (best shape, most GPU), Balanced uses
+  ZipDepth HD (the default model) and Performance uses plain ZipDepth, the fastest.
 - **Ctrl+Alt+I** opens a small stats window: frame rate, depth updates and model time, StereoForge's
   time per frame, the weave rate, and what's in use. With a second monitor it opens there, because
   flat text on the Odyssey's 3D lens is hard to read.
