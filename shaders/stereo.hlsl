@@ -523,6 +523,49 @@ float4 PSMatteBg(VSOut i) : SV_Target
     return float4(wsum > 1e-3 ? acc / wsum : own, 1.0);
 }
 
+// Thin parts of people (fingers, raised hands, strands of hair): the depth
+// model works on a small picture where a finger is a few pixels wide, so it
+// fades the finger toward the background behind it, nearer the tip more.
+// Less depth there means less shift: in the shifted eye the finger bends.
+// Where the matte says it's the person and there's background close on both
+// sides (left and right, or above and below), it takes the person's depth
+// close by. Not used anywhere else (a hand in front of a face leaves the face
+// alone: it has no background beside it).
+float PSThinFill(VSOut i) : SV_Target
+{
+    float n = depthTex.SampleLevel(pointClamp, i.uv, 0);
+    float a = alphaTex.SampleLevel(linClamp, i.uv, 0);
+    if (softOn <= 0.0 || a <= 0.5) return n;
+    float dw, dh;
+    depthTex.GetDimensions(dw, dh);
+    float2 px = 1.0 / float2(dw, dh);
+    // background within 12 pixels on each side?
+    bool l = false, r = false, u = false, d = false;
+    [unroll] for (int k = 1; k <= 4; k++)
+    {
+        float t = k * 3.0;
+        l = l || alphaTex.SampleLevel(linClamp, i.uv - float2(t * px.x, 0.0), 0) < 0.1;
+        r = r || alphaTex.SampleLevel(linClamp, i.uv + float2(t * px.x, 0.0), 0) < 0.1;
+        u = u || alphaTex.SampleLevel(linClamp, i.uv - float2(0.0, t * px.y), 0) < 0.1;
+        d = d || alphaTex.SampleLevel(linClamp, i.uv + float2(0.0, t * px.y), 0) < 0.1;
+    }
+    if (!((l && r) || (u && d))) return n;
+    // the person's depth close by (within 24 pixels, 8 directions)
+    float nN = n;
+    [unroll] for (int j = 0; j < 8; j++)
+    {
+        float ang = j * 0.785398;
+        float2 dir = float2(cos(ang), sin(ang)) * px;
+        [unroll] for (int k2 = 1; k2 <= 4; k2++)
+        {
+            float2 p = i.uv + dir * (k2 * 6.0);
+            if (alphaTex.SampleLevel(linClamp, p, 0) > 0.5) nN = max(nN, depthTex.SampleLevel(pointClamp, p, 0));
+        }
+    }
+    float w = saturate((a - 0.5) / 0.3) * softOn;
+    return n + w * (nN - n);
+}
+
 // This eye's depth with the person's soft rim pulled to the person's depth
 // (only on the side where the person moves over the background), and the
 // background depth there for the shader to find what's behind it.

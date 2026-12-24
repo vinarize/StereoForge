@@ -79,7 +79,7 @@ private:
     std::wstring m_adapterName;
 
     ComPtr<ID3D11VertexShader> m_vs;
-    ComPtr<ID3D11PixelShader>  m_psDown, m_psUp, m_psStereo, m_psGame, m_psCopySbs, m_psGrow, m_psMotion, m_psWarp, m_psSmoothV, m_psMemUpdate, m_psGlobal, m_psSteady, m_psMatteBg, m_psSoftDepth;
+    ComPtr<ID3D11PixelShader>  m_psDown, m_psUp, m_psStereo, m_psGame, m_psCopySbs, m_psGrow, m_psMotion, m_psWarp, m_psSmoothV, m_psMemUpdate, m_psGlobal, m_psSteady, m_psMatteBg, m_psSoftDepth, m_psThinFill;
     bool m_gameLive = false;
     float m_eyeScale = 1.0f;
     bool  m_previewShifted = false;   // both halves show the shifted eye (flat), for tuning
@@ -197,9 +197,9 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     bool EnsureSteady();
     // Soft hair edges
     DepthEngine* m_matteEng = nullptr;
-    ComPtr<ID3D11Texture2D> m_alphaLow, m_alphaWarp, m_bgLow, m_soft[2];
-    ComPtr<ID3D11ShaderResourceView> m_alphaLowSrv, m_alphaWarpSrv, m_bgLowSrv, m_softSrv[2];
-    ComPtr<ID3D11RenderTargetView> m_alphaWarpRtv, m_bgLowRtv, m_softRtv[2];
+    ComPtr<ID3D11Texture2D> m_alphaLow, m_alphaWarp, m_bgLow, m_soft[2], m_thin;
+    ComPtr<ID3D11ShaderResourceView> m_alphaLowSrv, m_alphaWarpSrv, m_bgLowSrv, m_softSrv[2], m_thinSrv;
+    ComPtr<ID3D11RenderTargetView> m_alphaWarpRtv, m_bgLowRtv, m_softRtv[2], m_thinRtv;
     int m_alphaW = 0, m_alphaH = 0;
     UINT m_softW = 0, m_softH = 0;
     long long m_alphaTag = -100;

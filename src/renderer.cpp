@@ -197,7 +197,7 @@ bool Renderer::LoadShaders(const std::wstring& file)
         return true;
     };
 
-    ComPtr<ID3DBlob> vs, down, up, stereo, game, sbs, grow, motion, warp, vsmooth, memup, global, steady, mattebg, softd;
+    ComPtr<ID3DBlob> vs, down, up, stereo, game, sbs, grow, motion, warp, vsmooth, memup, global, steady, mattebg, softd, thinf;
     if (!compile("VSFull", "vs_5_0", vs) || !compile("PSDownscale", "ps_5_0", down) ||
         !compile("PSUpsample", "ps_5_0", up) || !compile("PSStereo", "ps_5_0", stereo) ||
         !compile("PSGameDepth", "ps_5_0", game) || !compile("PSCopySBS", "ps_5_0", sbs) ||
@@ -205,11 +205,12 @@ bool Renderer::LoadShaders(const std::wstring& file)
         !compile("PSWarpDepth", "ps_5_0", warp) || !compile("PSSmoothDepthV", "ps_5_0", vsmooth) ||
         !compile("PSMemUpdate", "ps_5_0", memup) || !compile("PSGlobalMotion", "ps_5_0", global) ||
         !compile("PSSteady", "ps_5_0", steady) ||
-        !compile("PSMatteBg", "ps_5_0", mattebg) || !compile("PSSoftDepth", "ps_5_0", softd))
+        !compile("PSMatteBg", "ps_5_0", mattebg) || !compile("PSSoftDepth", "ps_5_0", softd) ||
+        !compile("PSThinFill", "ps_5_0", thinf))
         return false;
 
     ComPtr<ID3D11VertexShader> nvs;
-    ComPtr<ID3D11PixelShader> nd, nu, ns, ng, nc, ngr, nm, nw, nv, nmu, ngl, nst, nmb, nsd;
+    ComPtr<ID3D11PixelShader> nd, nu, ns, ng, nc, ngr, nm, nw, nv, nmu, ngl, nst, nmb, nsd, ntf;
     if (FAILED(m_dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, nvs.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(down->GetBufferPointer(), down->GetBufferSize(), nullptr, nd.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(up->GetBufferPointer(), up->GetBufferSize(), nullptr, nu.GetAddressOf())) ||
@@ -224,12 +225,13 @@ bool Renderer::LoadShaders(const std::wstring& file)
         FAILED(m_dev->CreatePixelShader(global->GetBufferPointer(), global->GetBufferSize(), nullptr, ngl.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(steady->GetBufferPointer(), steady->GetBufferSize(), nullptr, nst.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(mattebg->GetBufferPointer(), mattebg->GetBufferSize(), nullptr, nmb.GetAddressOf())) ||
-        FAILED(m_dev->CreatePixelShader(softd->GetBufferPointer(), softd->GetBufferSize(), nullptr, nsd.GetAddressOf())))
+        FAILED(m_dev->CreatePixelShader(softd->GetBufferPointer(), softd->GetBufferSize(), nullptr, nsd.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(thinf->GetBufferPointer(), thinf->GetBufferSize(), nullptr, ntf.GetAddressOf())))
     {
         m_shaderError = "creating shaders failed";
         return false;
     }
-    m_vs = nvs; m_psDown = nd; m_psUp = nu; m_psStereo = ns; m_psGame = ng; m_psCopySbs = nc; m_psGrow = ngr; m_psMotion = nm; m_psWarp = nw; m_psSmoothV = nv; m_psMemUpdate = nmu; m_psGlobal = ngl; m_psSteady = nst; m_psMatteBg = nmb; m_psSoftDepth = nsd;
+    m_vs = nvs; m_psDown = nd; m_psUp = nu; m_psStereo = ns; m_psGame = ng; m_psCopySbs = nc; m_psGrow = ngr; m_psMotion = nm; m_psWarp = nw; m_psSmoothV = nv; m_psMemUpdate = nmu; m_psGlobal = ngl; m_psSteady = nst; m_psMatteBg = nmb; m_psSoftDepth = nsd; m_psThinFill = ntf;
     Log("Shaders loaded (edge refinement: 4 halvings + 2 false-position; 2+2 on a dominant eye)");
     return true;
 }
@@ -246,6 +248,7 @@ void Renderer::ReleaseFrameResources()
     m_alphaLow.Reset(); m_alphaLowSrv.Reset(); m_alphaWarp.Reset(); m_alphaWarpSrv.Reset(); m_alphaWarpRtv.Reset();
     m_bgLow.Reset(); m_bgLowSrv.Reset(); m_bgLowRtv.Reset();
     for (int k = 0; k < 2; ++k) { m_soft[k].Reset(); m_softSrv[k].Reset(); m_softRtv[k].Reset(); }
+    m_thin.Reset(); m_thinSrv.Reset(); m_thinRtv.Reset();
     m_alphaW = m_alphaH = 0; m_softW = m_softH = 0; m_haveAlpha = false; m_softWeight = 0.0f; m_alphaTag = -100;
     m_testScene = false;
     m_small.Reset(); m_smallRtv.Reset(); m_smallW = m_smallH = 0; m_pendingSlot = -1;
@@ -334,9 +337,18 @@ bool Renderer::EnsureSteady()
 // Soft hair edges: this eye's depth textures at the depth's full size.
 bool Renderer::EnsureSoftFull()
 {
-    if (m_soft[0] && m_softW == m_fullW && m_softH == m_fullH) return true;
+    if (m_soft[0] && m_thin && m_softW == m_fullW && m_softH == m_fullH) return true;
     for (int k = 0; k < 2; ++k) { m_soft[k].Reset(); m_softSrv[k].Reset(); m_softRtv[k].Reset(); }
+    m_thin.Reset(); m_thinSrv.Reset(); m_thinRtv.Reset();
     m_softW = m_softH = 0;
+    if (FAILED(MakeTexture(m_dev.Get(), m_fullW, m_fullH, DXGI_FORMAT_R16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                           D3D11_USAGE_DEFAULT, 0, 0, m_thin.GetAddressOf())) ||
+        FAILED(m_dev->CreateRenderTargetView(m_thin.Get(), nullptr, m_thinRtv.GetAddressOf())) ||
+        FAILED(m_dev->CreateShaderResourceView(m_thin.Get(), nullptr, m_thinSrv.GetAddressOf())))
+    {
+        m_thin.Reset();
+        return false;
+    }
     for (int k = 0; k < 2; ++k)
         if (FAILED(MakeTexture(m_dev.Get(), m_fullW, m_fullH, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
                                D3D11_USAGE_DEFAULT, 0, 0, m_soft[k].GetAddressOf())) ||
@@ -1182,6 +1194,14 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         ID3D11ShaderResourceView* b[14] = { m_srcSrgb.Get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                                             nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, m_alphaUse };
         Draw(m_bgLowRtv.Get(), 0, 0, (float)m_alphaW, (float)m_alphaH, m_psMatteBg.Get(), b, 14);
+        // Thin parts of people (fingers) keep the person's depth (see the shader).
+        m_paramSoftOn = m_softWeight;
+        SetParams(0, 0, 0, 0, 0, cfg, false);
+        m_paramSoftOn = 0.0f;
+        ID3D11ShaderResourceView* t[14] = { nullptr, stereoDepth, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, m_alphaUse };
+        Draw(m_thinRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psThinFill.Get(), t, 14);
+        stereoDepth = m_thinSrv.Get();
         m_softFrame = true;
     }
 
