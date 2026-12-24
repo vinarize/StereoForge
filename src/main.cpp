@@ -1565,7 +1565,7 @@ namespace
             AppendMenuW(m, MF_STRING | (g.sbsNext ? MF_CHECKED : 0), ID_SBS, L"The next window I start is side-by-side 3D (game or video)");
         AppendMenuW(m, MF_STRING | (g.cfg.sbsTab ? MF_CHECKED : 0), ID_SBS_TAB, L"...that 3D is top-and-bottom, not side by side");
         AppendMenuW(m, MF_STRING | (g.cfg.gapMemory ? MF_CHECKED : 0), ID_GAP_MEMORY,
-                    L"Remember the background for gaps behind objects");
+                    L"Remember the background for gaps behind objects (experimental)");
         AppendMenuW(m, MF_STRING | (g.cfg.steadyEdges ? MF_CHECKED : 0), ID_STEADY,
                     L"Steadier edges (no shimmering outlines)");
         {

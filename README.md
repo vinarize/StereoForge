@@ -177,12 +177,15 @@ It won't for games with anti-cheat.
   pixel covers (each eye is half the screen's width on the Odyssey), so fine detail doesn't shimmer.
 - **Show only the shifted eye** (tray menu > Dominant eye): both eyes show the shifted eye, flat, so you can
   judge it while moving the sliders.
-- **Background memory** (tray menu > Remember the background for gaps behind objects, `gap_memory`, on by
-  default, Ctrl+Alt+R): the shifted eye sees slightly behind objects, where the flat picture shows nothing.
+- **Background memory** (tray menu > Remember the background for gaps behind objects, `gap_memory`, off by
+  default, experimental, Ctrl+Alt+R): the shifted eye sees slightly behind objects, where the flat picture shows nothing.
   StereoForge remembers the background from earlier frames (before a person moved over it, or the camera
   moved, following the camera's motion) and shows that real background in those gaps instead of
   stretching the edge. Where nothing was ever seen (someone standing still), the edge is still stretched.
   Softly-edged things like ears and hair fringes are kept. Not used with the game's own depth.
+  (Before v54 its textures never reached the eyes, so it had no effect. Now that it works, it can paste
+  remembered background through things where several depths meet, like a post in front of an arm in
+  front of a window, so it's off by default.)
 - **Real-world depth** (tray menu > Real-world depth, `real_depth`, off by default; AI depth only): the
   fast depth models only know "nearer or farther", so every scene gets the same amount of depth, and a
   close-up that really spans a few centimetres ends up as deep as a whole landscape. With this on, a metric

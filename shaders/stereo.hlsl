@@ -705,9 +705,20 @@ float4 PSStereo(VSOut i) : SV_Target
             if (wm > 0.0)
             {
                 float2 ub = float2(uv.x - eyeSign * s * (nFar - convergence), uv.y);   // the background point behind this pixel
-                float4 m = memTex.SampleLevel(linClamp, ub, 0);
-                float mk = memConf.SampleLevel(linClamp, ub, 0);
+                // Unblended: at an edge in the memory (a spot remembered far, the
+                // next near), a blend would pass the depth check below with a
+                // mix of both colours.
+                float4 m = memTex.SampleLevel(pointClamp, ub, 0);
+                float mk = memConf.SampleLevel(pointClamp, ub, 0);
                 float valid = mk * (1.0 - smoothstep(0.05, 0.12, abs(m.a - nFar)));
+                // Only what's hidden now: the spot behind this pixel has to be
+                // covered by something nearer in this frame. If it's in plain
+                // view, the memory only holds what the picture already shows
+                // there (a nearby copy, wrong where several depths meet, like a
+                // post in front of an arm in front of a window): stretching
+                // looks better then.
+                float nNowUb = depthTex.SampleLevel(pointClamp, ub, 0);
+                valid *= smoothstep(0.05, 0.12, nNowUb - nFar);
                 float a = wm * valid;
                 col = lerp(col, m.rgb, a);
                 filled = a;
