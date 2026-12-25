@@ -101,8 +101,8 @@ like Crysis Warhead are fine.
 2. Copy `reshade\StereoForgeBorderless.addon64` next to the exe. For a 32-bit game (and 32-bit
    ReShade), copy `StereoForgeBorderless.addon32` instead.
 3. In the game, set its resolution to your monitor's (3840 x 2160 on the Odyssey 3D) so nothing gets
-   stretched. Crysis Warhead: in `Game\Config\system.cfg` or the game's own `system.cfg`, `r_Width = 3840`
-   and `r_Height = 2160`.
+   stretched. Crysis Warhead: its in-game options may not list 3840 x 2160, so add
+   `r_Width = 3840` and `r_Height = 2160` to `system.cfg` in the game's main folder (make it if it isn't there).
 4. Start the game. ReShade's Add-ons tab lists **StereoForge borderless**.
 
 Settings (optional), in the game's `ReShade.ini`:
