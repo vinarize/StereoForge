@@ -223,6 +223,9 @@ It won't for games with anti-cheat.
   can put the strip of arm beside it back toward the wall, so in the shifted eye the arm bent at the stand.
   Such a strip now takes the depth of the same-coloured part of the person close by (the rest of the arm),
   only ever bringing it forward, and ignoring things far nearer than it (the stand itself).
+  The soft rim of a person takes the person's depth where it levels off just inside the rim, not the
+  nearest thing close by: a mic in front of a shoulder used to give the shoulder's edge the mic's depth,
+  so it moved with the mic and the shoulder looked stepped.
 - **GPU timers** (stats window, and the log every few seconds): how much of the graphics card's time
   StereoForge takes, and where it goes: each stage of the frame (shrinking the picture for the depth
   model, bringing the depth in with motion compensation, fitting it to the picture's edges, growing and

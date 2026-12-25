@@ -590,12 +590,23 @@ float2 PSSoftDepth(VSOut i) : SV_Target
     // (on the other side what's behind it was hidden behind the person).
     bool swapSide = farDir == eyeSign;
     // The person's own depth close by (clearly the person), and the background's.
-    float nN = 0.0, nF = 1.0;
+    // Walking in from the rim, the person's depth is taken where it levels off
+    // (the person's own depth just inside), not the nearest thing within 24 px:
+    // a mic or stand in front of the person counts as "person" in the matte, and
+    // the shoulder's rim beside it took the mic's depth and moved with it.
+    float nN = 0.0, nF = 1.0, last = -1.0;
+    bool levelled = false;
     [unroll] for (int k = 1; k <= 8; k++)
     {
         float2 pn = i.uv - float2(farDir * k * 3.0 * px, 0.0);
         float2 pf = i.uv + float2(farDir * k * 3.0 * px, 0.0);
-        if (alphaTex.SampleLevel(linClamp, pn, 0) > 0.9) nN = max(nN, depthTex.SampleLevel(pointClamp, pn, 0));
+        if (!levelled && alphaTex.SampleLevel(linClamp, pn, 0) > 0.9)
+        {
+            float dn = depthTex.SampleLevel(pointClamp, pn, 0);
+            nN = max(nN, dn);
+            levelled = last >= 0.0 && abs(dn - last) < 0.08;
+            last = dn;
+        }
         if (alphaTex.SampleLevel(linClamp, pf, 0) < 0.1) nF = min(nF, depthTex.SampleLevel(pointClamp, pf, 0));
     }
     if (nN <= n || nN - nF < 0.15 || nF >= 1.0) return float2(n, -1.0);
