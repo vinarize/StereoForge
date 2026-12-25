@@ -118,7 +118,7 @@ The game-depth add-on above works alongside it in the same game.
 
 ## Collecting training frames (for improving the depth model)
 
-Tray menu > Tools > **Collect training frames**. While it's on and 3D is running, StereoForge saves the
+Tray menu > Tools > **Collect training frames**, or **Ctrl+Alt+C** (two tones = on, one = off). While it's on and 3D is running, StereoForge saves the
 game's or video's picture every 3 seconds (`collect_every`) into `training\<game>\` next to the exe,
 as JPEGs up to 1920 wide. Near-duplicates (menus, standing still, a paused video) are left out. Where
 the game's own depth is live (the ReShade depth add-on), it's saved too as `..._gamedepth.png`
@@ -151,6 +151,7 @@ collect_every = 3.0       ; seconds between frames (0.5 to 60)
 | Ctrl+Alt+B | A/B compare: your dominance setting vs an even 50/50 split (one tone = yours, two = 50/50; not saved) |
 | Ctrl+Alt+M | Depth follows movement (motion compensation) on/off (two tones = on, one = off) |
 | Ctrl+Alt+G | Fill gaps behind objects on/off (two tones = on, one = off) |
+| Ctrl+Alt+C | Collect training frames on/off (two tones = on, one = off) |
 | Ctrl+Alt+V | Show only the shifted eye, flat, for tuning (two tones = on, one = off) |
 | Ctrl+Alt+PgUp / PgDn | game depth: more depth up close / in the distance |
 | Ctrl+Alt+Q | quit StereoForge |

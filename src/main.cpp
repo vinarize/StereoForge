@@ -60,7 +60,7 @@ namespace
     enum : int
     {
         HK_TOGGLE = 1, HK_DEPTH_UP, HK_DEPTH_DOWN, HK_POP_MORE, HK_POP_LESS,
-        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS, HK_SAVE_FRAME, HK_TEST, HK_AB, HK_MOTION, HK_GAP, HK_PREVIEW,
+        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS, HK_SAVE_FRAME, HK_TEST, HK_AB, HK_MOTION, HK_GAP, HK_PREVIEW, HK_COLLECT,
     };
     enum : UINT
     {
@@ -1374,6 +1374,17 @@ namespace
         return ga > 0 && (o.right - o.left) * (o.bottom - o.top) * 20 > ga;
     }
 
+    // Tools menu or Ctrl+Alt+C: training frames on/off (two tones = on, one = off,
+    // since notifications don't show over fullscreen games).
+    void ToggleCollect()
+    {
+        g.cfg.collectFrames = !g.cfg.collectFrames;
+        SaveSettings();
+        Tones(g.cfg.collectFrames ? 2 : 1);
+        Log("Training frames: collecting %s (one every %.1f s while 3D is on)", g.cfg.collectFrames ? "on" : "off", g.cfg.collectEvery);
+        Notify(g.cfg.collectFrames ? L"Collecting training frames while 3D is on (training folder)." : L"Stopped collecting training frames.");
+    }
+
     // Training frames (Tools menu): every collectEvery seconds the game's
     // picture is copied on the GPU, picked up a frame or two later, and saved
     // by a background thread (training\<game>\...jpg, plus _gamedepth.png
@@ -1738,7 +1749,7 @@ namespace
         AppendMenuW(toolsM, MF_STRING | (g.active ? 0 : MF_GRAYED), ID_SAVE_FRAME, L"Save this frame (3D picture + depth map)\tCtrl+Alt+P");
         AppendMenuW(toolsM, MF_STRING, ID_CAPTURES, L"Open the saved frames folder");
         AppendMenuW(toolsM, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(toolsM, MF_STRING | (g.cfg.collectFrames ? MF_CHECKED : 0), ID_COLLECT, L"Collect training frames (for improving the depth model)");
+        AppendMenuW(toolsM, MF_STRING | (g.cfg.collectFrames ? MF_CHECKED : 0), ID_COLLECT, L"Collect training frames (for improving the depth model)\tCtrl+Alt+C");
         AppendMenuW(toolsM, MF_STRING, ID_TRAINING_FOLDER, L"Open the training frames folder");
         AppendMenuW(toolsM, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(toolsM, MF_STRING, ID_SETTINGS, L"Open settings file");
@@ -1776,12 +1787,7 @@ namespace
         case ID_SLIDERS:     ShowSliders(); break;
         case ID_STATS:       ToggleStats(); break;
         case ID_SAVE_FRAME:  SaveFrameNow(); break;
-        case ID_COLLECT:
-            g.cfg.collectFrames = !g.cfg.collectFrames;
-            SaveSettings();
-            Log("Training frames: collecting %s (one every %.1f s while 3D is on)", g.cfg.collectFrames ? "on" : "off", g.cfg.collectEvery);
-            Notify(g.cfg.collectFrames ? L"Collecting training frames while 3D is on (training folder)." : L"Stopped collecting training frames.");
-            break;
+        case ID_COLLECT: ToggleCollect(); break;
         case ID_TRAINING_FOLDER:
         {
             const std::wstring dir = g.dir + L"\\training";
@@ -2077,6 +2083,9 @@ namespace
             Log("Hotkey: gap fill %s", g.cfg.gapFill > 0.0f ? "on" : "off (stretch)");
             break;
         }
+        case HK_COLLECT:
+            ToggleCollect();
+            break;
         case HK_PREVIEW:
             g.renderer.SetPreviewShifted(!g.renderer.PreviewShifted());
             Tones(g.renderer.PreviewShifted() ? 2 : 1);
@@ -2161,6 +2170,7 @@ namespace
             { HK_MOTION,     MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'M',      "Ctrl+Alt+M" },
             { HK_GAP,        MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G',      "Ctrl+Alt+G" },
             { HK_PREVIEW,    MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V',      "Ctrl+Alt+V" },
+            { HK_COLLECT,    MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'C',      "Ctrl+Alt+C" },
     };
 
     // Some games (DOOM: The Dark Ages among them) switch off other programs'
@@ -2947,7 +2957,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v56 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v56b starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
