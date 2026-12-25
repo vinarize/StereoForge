@@ -492,6 +492,48 @@ float4 PSMatteBg(VSOut i) : SV_Target
 // sides (left and right, or above and below), it takes the person's depth
 // close by. Not used anywhere else (a hand in front of a face leaves the face
 // alone: it has no background beside it).
+// A part of a person that the depth model put back toward the wall, such as
+// the strip of an arm squeezed between a mic stand and the background: it
+// takes the depth of the same-coloured parts of the person close by (the rest
+// of the arm across the stand), so the arm moves as one piece in the shifted
+// eye instead of bending. Only ever brings depth forward, and things far
+// nearer than this spot (the stand itself) don't count.
+float SameSurfaceFill(float2 uv, float n, float a, float2 px)
+{
+    // Quick check first: anything of the person clearly nearer within 24 px?
+    bool cand = false;
+    [unroll] for (int q = 0; q < 8; q++)
+    {
+        float ang = q * 0.785398;
+        float2 p = uv + float2(cos(ang), sin(ang)) * px * 24.0;
+        float dq = depthTex.SampleLevel(pointClamp, p, 0);
+        cand = cand || (alphaTex.SampleLevel(linClamp, p, 0) > 0.9 && dq > n + 0.05 && dq < n + 0.35);
+    }
+    if (!cand) return n;
+    float3 c0 = pow(max(srcColor.SampleLevel(linClamp, uv, 0).rgb, 0.0), 1.0 / 2.2);
+    float num = 0.0, den = 0.0;
+    [unroll] for (int j = 0; j < 8; j++)
+    {
+        float ang = j * 0.785398;
+        float2 dir = float2(cos(ang), sin(ang)) * px;
+        [unroll] for (int k = 1; k <= 8; k++)
+        {
+            float2 p = uv + dir * (k * 6.0);
+            float ds = depthTex.SampleLevel(pointClamp, p, 0);
+            if (alphaTex.SampleLevel(linClamp, p, 0) > 0.9 && ds < n + 0.35)
+            {
+                float3 c = pow(max(srcColor.SampleLevel(linClamp, p, 0).rgb, 0.0), 1.0 / 2.2) - c0;
+                float wgt = exp(-dot(c, c) * 100.0);
+                num += wgt * ds;
+                den += wgt;
+            }
+        }
+    }
+    if (den < 0.5) return n;
+    float w = saturate((a - 0.5) / 0.3) * softOn;
+    return max(n, n + w * (num / den - n));
+}
+
 float PSThinFill(VSOut i) : SV_Target
 {
     float n = depthTex.SampleLevel(pointClamp, i.uv, 0);
@@ -510,7 +552,7 @@ float PSThinFill(VSOut i) : SV_Target
         u = u || alphaTex.SampleLevel(linClamp, i.uv - float2(0.0, t * px.y), 0) < 0.1;
         d = d || alphaTex.SampleLevel(linClamp, i.uv + float2(0.0, t * px.y), 0) < 0.1;
     }
-    if (!((l && r) || (u && d))) return n;
+    if (!((l && r) || (u && d))) return SameSurfaceFill(i.uv, n, a, px);
     // the person's depth close by (within 24 pixels, 8 directions)
     float nN = n;
     [unroll] for (int j = 0; j < 8; j++)

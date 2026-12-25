@@ -219,6 +219,10 @@ It won't for games with anti-cheat.
   pixels wide) toward the background, more toward the tip, so in the shifted eye fingers bent. Where the
   matte says it's the person and there's background close on both sides, it takes the depth of the
   person right next to it (a hand in front of a face leaves the face alone).
+  And where something thin stands in front of a person (a mic stand in front of an arm), the depth model
+  can put the strip of arm beside it back toward the wall, so in the shifted eye the arm bent at the stand.
+  Such a strip now takes the depth of the same-coloured part of the person close by (the rest of the arm),
+  only ever bringing it forward, and ignoring things far nearer than it (the stand itself).
 - **GPU timers** (stats window, and the log every few seconds): how much of the graphics card's time
   StereoForge takes, and where it goes: each stage of the frame (shrinking the picture for the depth
   model, bringing the depth in with motion compensation, fitting it to the picture's edges, growing and

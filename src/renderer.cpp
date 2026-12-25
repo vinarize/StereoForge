@@ -1151,7 +1151,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         m_paramSoftOn = m_softWeight;
         SetParams(0, 0, 0, 0, 0, cfg, false);
         m_paramSoftOn = 0.0f;
-        ID3D11ShaderResourceView* t[14] = { nullptr, stereoDepth, nullptr, nullptr, nullptr, nullptr, nullptr,
+        ID3D11ShaderResourceView* t[14] = { m_srcSrgb.Get(), stereoDepth, nullptr, nullptr, nullptr, nullptr, nullptr,
                                             nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, m_alphaUse };
         Draw(m_thinRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psThinFill.Get(), t, 14);
         stereoDepth = m_thinSrv.Get();
