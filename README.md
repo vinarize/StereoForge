@@ -13,6 +13,7 @@ game window --> StereoForge (AI depth + 3D views + eye-tracked weave, all on the
   its own thread, so the picture never waits for it. The model is warmed up when StereoForge
   starts, so the first game doesn't stall.
 - **Or the game's own exact depth**, through the StereoForge ReShade add-on (DirectX 11, 12 and Vulkan).
+- **Borderless add-on** for games with no borderless mode (Crysis Warhead and other older games).
 - **Per-game settings**, matched by the game's program name.
 - **Depth edges follow the picture's edges.** An edge-aware filter keeps depth from bleeding
   into the background, which is what causes halos around characters.
@@ -82,6 +83,38 @@ Check with **Ctrl+Alt+D** (depth view): near things should be white, far things 
 - Flickering or empty: on ReShade's Add-ons tab, open **Generic Depth** and try another depth
   buffer in the list, or tick "Copy depth buffer before clear operations".
 - **Ctrl+Alt+PgUp / PgDn** spreads the depth more toward things up close or the distance.
+
+## Games with no borderless mode (ReShade add-on)
+
+StereoForge needs the game in a window that fills the screen. Some older games only offer exclusive
+fullscreen or a window with a title bar (Crysis Warhead, for one). The borderless add-on fixes that:
+it turns fullscreen into a window, takes the title bar and border away, makes the window cover the
+screen it's on, and keeps it that way. It also refuses Alt+Enter's switch to fullscreen, and keeps the
+mouse inside the game while it's in front.
+
+**Never use ReShade in games with anti-cheat** (online shooters and the like). Single-player games
+like Crysis Warhead are fine.
+
+1. Install **ReShade "with full add-on support"** into the game's folder, the one with the game's exe
+   (Crysis Warhead: `Bin64`), choosing the game's graphics API (Crysis Warhead: Direct3D 10/11/12,
+   or Direct3D 9 if you start it with `-dx9`).
+2. Copy `reshade\StereoForgeBorderless.addon64` next to the exe. For a 32-bit game (and 32-bit
+   ReShade), copy `StereoForgeBorderless.addon32` instead.
+3. In the game, set its resolution to your monitor's (3840 x 2160 on the Odyssey 3D) so nothing gets
+   stretched. Crysis Warhead: in `Game\Config\system.cfg` or the game's own `system.cfg`, `r_Width = 3840`
+   and `r_Height = 2160`.
+4. Start the game. ReShade's Add-ons tab lists **StereoForge borderless**.
+
+Settings (optional), in the game's `ReShade.ini`:
+
+```
+[StereoForgeBorderless]
+Enabled=1           ; 0 turns it off
+ClipCursor=1        ; keep the mouse inside the game while it's in front
+ForceResolution=0   ; 1 makes the game draw at the monitor's resolution (use when the game can't be set to it)
+```
+
+The game-depth add-on above works alongside it in the same game.
 
 ## Hotkeys (they work while the game has focus)
 
@@ -358,7 +391,7 @@ once (tray menu > **Reload settings** does the same by hand). Settings it doesn'
 The source is in `src\` and `shaders\` (the shaders are compiled when StereoForge starts, so
 `shaders\stereo.hlsl` must stay next to the exe). With Visual Studio (Desktop development with C++),
 run `build.bat`, or use `CMakeLists.txt`. The release exe is built with MinGW-w64 using `build_mingw.sh`.
-The ReShade add-on's source and build script are in `reshade\`.
+The ReShade add-ons' source and build script are in `reshade\`.
 
 ## Licence
 
