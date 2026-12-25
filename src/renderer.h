@@ -50,6 +50,11 @@ public:
     // Saves the last side-by-side picture as <base>_3d.png and its depth map
     // as <base>_depth.png. False (with the reason) if there's nothing to save.
     bool SaveFrame(const std::wstring& base, std::string& error);
+    // Training frames: copy the game's picture (and, with game depth live, the
+    // depth) to CPU-readable copies now; TakeTrainingCopy hands them out on a
+    // later frame, once the copy is done, so nothing waits for the GPU.
+    void QueueTrainingCopy();
+    bool TakeTrainingCopy(std::vector<BYTE>& bgra, UINT& w, UINT& h, std::vector<uint16_t>& depth, UINT& dw, UINT& dh, bool& gameDepth);
     // Draws a side-by-side test pattern (no game needed): squares behind, at
     // and in front of the screen, and an L / R mark for each eye.
     bool DrawTestPattern(UINT eyeW, UINT eyeH, float strength, bool swapEyes);
@@ -113,6 +118,9 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     std::string m_shaderError;
 
     // the game's frame (typeless: read as sRGB for the picture, as plain for the model)
+    ComPtr<ID3D11Texture2D>          m_trainImg, m_trainDepth;
+    bool m_trainPending = false, m_trainHasDepth = false;
+    int  m_trainAge = 0;
     ComPtr<ID3D11Texture2D>          m_src;
     ComPtr<ID3D11ShaderResourceView> m_srcSrgb, m_srcUnorm;
     UINT m_srcW = 0, m_srcH = 0;

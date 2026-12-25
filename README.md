@@ -116,6 +116,25 @@ ForceResolution=0   ; 1 makes the game draw at the monitor's resolution (use whe
 
 The game-depth add-on above works alongside it in the same game.
 
+## Collecting training frames (for improving the depth model)
+
+Tray menu > Tools > **Collect training frames**. While it's on and 3D is running, StereoForge saves the
+game's or video's picture every 3 seconds (`collect_every`) into `training\<game>\` next to the exe,
+as JPEGs up to 1920 wide. Near-duplicates (menus, standing still, a paused video) are left out. Where
+the game's own depth is live (the ReShade depth add-on), it's saved too as `..._gamedepth.png`
+(16-bit, brighter = nearer). The copying happens on the graphics card and the saving on a thread of its
+own, so games don't hitch. The stats window shows how many have been saved.
+
+About an hour and a half of normal play gives 2,000 frames, roughly 1–2 GB. Variety helps the most:
+several games, videos with people, hair and thin objects. It saves whatever window 3D is on, so switch
+it off for anything private, and keep the frames to yourself (they're for training your own model,
+not for sharing). Tools > Open the training frames folder shows them.
+
+```
+collect_frames = false
+collect_every = 3.0       ; seconds between frames (0.5 to 60)
+```
+
 ## Hotkeys (they work while the game has focus)
 
 | Keys | What it does |

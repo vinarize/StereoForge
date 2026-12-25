@@ -147,6 +147,8 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"mode") mode = val == L"game" ? 1 : val == L"video" ? 2 : val == L"auto" ? 3 : 0;
     else if (key == L"real_depth") realDepth = ToBool(val);
     else if (key == L"crop_pass") cropPass = ToBool(val);
+    else if (key == L"collect_frames") collectFrames = ToBool(val);
+    else if (key == L"collect_every") collectEvery = ToFloat(val, collectEvery);
     else if (key == L"soft_edges") softEdges = ToBool(val);
     else if (key == L"soft_every") softEvery = (int)ToFloat(val, (float)softEvery);
     else if (key == L"crop_size") cropSize = ToFloat(val, cropSize);
@@ -244,6 +246,7 @@ void Config::ApplyProfile(const Profile& p)
 void Config::Clamp()
 {
     depthWidth  = std::clamp(depthWidth, 140, 1022);
+    collectEvery = std::clamp(collectEvery, 0.5f, 60.0f);
     {
         const int sizes[] = { 252, 364, 518, 728, 1036 };   // the sizes the V3 model accepts
         int best = 364;
@@ -496,6 +499,11 @@ bool Config::Save(const std::wstring& path) const
         "# can), auto (video for browsers and video players, game for everything else, chosen when 3D\n"
         "# starts) or custom (as set one by one).\n"
         "mode = %s\n"
+        "# Training frames (for improving the depth model): while on and 3D is running, a picture is saved\n"
+        "# every collect_every seconds in the training folder, one folder per game (near-duplicates such as\n"
+        "# menus and standing still are left out). Where the game's own depth is live, it's saved too.\n"
+        "collect_frames = %s\n"
+        "collect_every = %.1f\n"
         "# Real-world depth (AI depth): a metric depth model, run every real_depth_every seconds, measures\n"
         "# how deep each scene really is, so a close-up face and a wide landscape each get the right amount\n"
         "# of depth. strength is then the most depth allowed, convergence still picks what's at the screen.\n"
@@ -527,7 +535,7 @@ bool Config::Save(const std::wstring& path) const
         Narrow(windowTitle).c_str(), b(autoStart), Narrow(depthModel).c_str(), v3Size, depthWidth, depthSquare, Narrow(depthNorm).c_str(), Narrow(depthOutput).c_str(),
         strength, convergence, depthCurve, temporal, edgeSigma, steps, depthMaxRate, renderScale, b(swapEyes), Narrow(output).c_str(), b(keyboardHook), b(gameDepth), Narrow(sbsGames).c_str(), gameDepthScale, gameDepthSmoothing, gunPop, gunRange,
         nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, Narrow(srPath).c_str(), b(showStats),
-        dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeGrow, edgeSmooth, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs", b(motionComp), b(steadyEdges), mode == 1 ? "game" : mode == 2 ? "video" : mode == 3 ? "auto" : "custom",
+        dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeGrow, edgeSmooth, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs", b(motionComp), b(steadyEdges), mode == 1 ? "game" : mode == 2 ? "video" : mode == 3 ? "auto" : "custom", b(collectFrames), collectEvery,
         b(realDepth), Narrow(realDepthModel).c_str(), roundness, ipdMm, screenWidthMm, realDepthEvery,
         b(cropPass), cropSize, cropEvery, b(softEdges), softEvery,
         idleUnloadMinutes, gpuIndex);

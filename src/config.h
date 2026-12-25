@@ -85,6 +85,10 @@ struct Config
     // that cost a lot of graphics time off), 2 video (best picture: all of them), 3 auto
     // (video for browsers and video players, game for everything else).
     int   mode = 3;
+    // Training-frame collector (Tools menu): saves a picture every collectEvery
+    // seconds while 3D is on, for improving the depth model. Off by default.
+    bool  collectFrames = false;
+    float collectEvery = 3.0f;
     bool  steadyEdges = true;  // small frame-to-frame wobbles of the depth smoothed out where the picture hasn't changed
     // Real-world depth: a metric depth model, run every second or two, sets how much
     // depth each scene gets from how deep it really is (AI depth only).

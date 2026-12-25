@@ -39,6 +39,7 @@
 #include "renderer.h"
 #include "metric.h"
 #include "gputimer.h"
+#include "train.h"
 
 #include <atomic>
 
@@ -77,7 +78,7 @@ namespace
         ID_PROF_EXP_FIRST = 1300,   // + index into g.profMenu
         ID_PROF_IMPORT = 1299,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
-        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_REAL_DEPTH, ID_CROP_PASS, ID_STEADY, ID_SOFT_EDGES, ID_MODE_GAME, ID_MODE_VIDEO, ID_MODE_AUTO, ID_MODE_CUSTOM,
+        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_REAL_DEPTH, ID_CROP_PASS, ID_STEADY, ID_SOFT_EDGES, ID_MODE_GAME, ID_MODE_VIDEO, ID_MODE_AUTO, ID_MODE_CUSTOM, ID_COLLECT, ID_TRAINING_FOLDER,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -1373,6 +1374,35 @@ namespace
         return ga > 0 && (o.right - o.left) * (o.bottom - o.top) * 20 > ga;
     }
 
+    // Training frames (Tools menu): every collectEvery seconds the game's
+    // picture is copied on the GPU, picked up a frame or two later, and saved
+    // by a background thread (training\<game>\...jpg, plus _gamedepth.png
+    // when the game's own depth is live). Side-by-side input is left out.
+    void CollectTrainingFrame()
+    {
+        static ULONGLONG last = 0;
+        std::vector<BYTE> px;
+        std::vector<uint16_t> depth;
+        UINT w = 0, h = 0, dw = 0, dh = 0;
+        bool gameDepth = false;
+        if (g.renderer.TakeTrainingCopy(px, w, h, depth, dw, dh, gameDepth))
+        {
+            std::wstring game = ExeName(g.target);
+            if (game.size() > 4 && Lower(game.substr(game.size() - 4)) == L".exe") game.resize(game.size() - 4);
+            for (wchar_t& c : game) if (!(iswalnum(c) || c == L' ' || c == L'-' || c == L'_' || c == L'.')) c = L'_';
+            if (game.empty()) game = L"other";
+            const std::wstring dir = g.dir + L"\\training";
+            CreateDirectoryW(dir.c_str(), nullptr);
+            Training::Submit(dir + L"\\" + game, std::move(px), w, h, std::move(depth), dw, dh, gameDepth);
+        }
+        const ULONGLONG now = GetTickCount64();
+        if (now - last >= (ULONGLONG)(g.cfg.collectEvery * 1000.0f))
+        {
+            g.renderer.QueueTrainingCopy();
+            last = now;
+        }
+    }
+
     // Ctrl+Alt+P: the 3D picture and its depth map as PNGs, in the captures folder.
     void SaveFrameNow()
     {
@@ -1708,6 +1738,9 @@ namespace
         AppendMenuW(toolsM, MF_STRING | (g.active ? 0 : MF_GRAYED), ID_SAVE_FRAME, L"Save this frame (3D picture + depth map)\tCtrl+Alt+P");
         AppendMenuW(toolsM, MF_STRING, ID_CAPTURES, L"Open the saved frames folder");
         AppendMenuW(toolsM, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(toolsM, MF_STRING | (g.cfg.collectFrames ? MF_CHECKED : 0), ID_COLLECT, L"Collect training frames (for improving the depth model)");
+        AppendMenuW(toolsM, MF_STRING, ID_TRAINING_FOLDER, L"Open the training frames folder");
+        AppendMenuW(toolsM, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(toolsM, MF_STRING, ID_SETTINGS, L"Open settings file");
         AppendMenuW(toolsM, MF_STRING, ID_RELOAD, L"Reload settings");
         AppendMenuW(toolsM, MF_STRING, ID_LOG, L"Open log");
@@ -1743,6 +1776,19 @@ namespace
         case ID_SLIDERS:     ShowSliders(); break;
         case ID_STATS:       ToggleStats(); break;
         case ID_SAVE_FRAME:  SaveFrameNow(); break;
+        case ID_COLLECT:
+            g.cfg.collectFrames = !g.cfg.collectFrames;
+            SaveSettings();
+            Log("Training frames: collecting %s (one every %.1f s while 3D is on)", g.cfg.collectFrames ? "on" : "off", g.cfg.collectEvery);
+            Notify(g.cfg.collectFrames ? L"Collecting training frames while 3D is on (training folder)." : L"Stopped collecting training frames.");
+            break;
+        case ID_TRAINING_FOLDER:
+        {
+            const std::wstring dir = g.dir + L"\\training";
+            CreateDirectoryW(dir.c_str(), nullptr);
+            ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        }
         case ID_RESHADE_CHECK: CheckReShade(); break;
         case ID_TEST:        NextTestStage(); break;
         case ID_CAPTURES:
@@ -2441,6 +2487,7 @@ namespace
             if (g.renderer.DeviceLost()) RecoverDevice();
             return;
         }
+        if (g.cfg.collectFrames && !g.sbs) CollectTrainingFrame();
         if (g.direct)
         {
             g.directFrame = true;   // a new picture: shown at the next screen refresh
@@ -2614,6 +2661,11 @@ namespace
                                g.metric.SecondsSinceFit(), g.metric.Quality(), gain * 100.0f,
                                gain >= 0.999f ? L" (a deep scene)" : L" (a shallow scene)", g.metric.MetricMs());
                 }
+                wchar_t trainLine[96];
+                if (g.cfg.collectFrames || Training::Saved())
+                    swprintf_s(trainLine, L"%ls, %d saved (%d with game depth), %d duplicates left out",
+                               g.cfg.collectFrames ? L"collecting" : L"stopped", Training::Saved(), Training::WithDepth(), Training::Skipped());
+                else wcscpy_s(trainLine, L"off");
                 swprintf_s(t,
                     L"Game:    %ls\n"
                     L"Program: %ls%ls\n"
@@ -2630,6 +2682,7 @@ namespace
                     L"Soft hair edges: %ls\n"
                     L"Real-world depth: %ls\n"
                     L"Close-up depth: %ls\n"
+                    L"Training frames: %ls\n"
                     L"GPU: %ls",
                     WindowTitle(g.target).substr(0, 44).c_str(),
                     exe.c_str(), g.profile.empty() ? L" (main settings)" : L" (its own settings)",
@@ -2641,7 +2694,7 @@ namespace
                     g.cfg.mode == 1 ? L"game" : g.cfg.mode == 2 ? L"video" : g.cfg.mode == 3 ? (g_modeVideo ? L"auto (video now)" : L"auto (game now)") : L"custom",
                     g.renderer.SteadyActive() ? L"on" : !g.cfg.steadyEdges ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth",
                     softLine,
-                    realLine, cropLine, gpuLine);
+                    realLine, cropLine, trainLine, gpuLine);
                 g.stats.SetText(t);
             }
             UpdateTooltip();
@@ -2894,7 +2947,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v55j starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v56 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

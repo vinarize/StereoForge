@@ -239,6 +239,7 @@ void Renderer::ReleaseFrameResources()
 {
     if (m_ctx) { m_ctx->ClearState(); m_ctx->Flush(); }
     m_src.Reset(); m_srcSrgb.Reset(); m_srcUnorm.Reset(); m_srcW = m_srcH = 0;
+    m_trainImg.Reset(); m_trainDepth.Reset(); m_trainPending = false;
     m_havePrevCur = false;
     for (int k = 0; k < 2; ++k) { m_steady[k].Reset(); m_steadyRtv[k].Reset(); m_steadySrv[k].Reset(); }
     m_steadyW = m_steadyH = 0; m_haveSteady = false;
@@ -1262,6 +1263,74 @@ bool Renderer::SaveFrame(const std::wstring& base, std::string& error)
             }
             if (!WritePng(base + L"_depth.png", w, h, w, grey.data(), GUID_WICPixelFormat8bppGray, error)) return false;
         }
+    }
+    return true;
+}
+
+void Renderer::QueueTrainingCopy()
+{
+    if (m_trainPending || !m_src) return;
+    D3D11_TEXTURE2D_DESC sd{};
+    m_src->GetDesc(&sd);
+    D3D11_TEXTURE2D_DESC td{};
+    if (m_trainImg) m_trainImg->GetDesc(&td);
+    if (!m_trainImg || td.Width != sd.Width || td.Height != sd.Height || td.Format != sd.Format)
+    {
+        m_trainImg.Reset();
+        if (FAILED(MakeTexture(m_dev.Get(), sd.Width, sd.Height, sd.Format, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ, 0,
+                               m_trainImg.GetAddressOf())))
+            return;
+    }
+    m_ctx->CopyResource(m_trainImg.Get(), m_src.Get());
+    m_trainHasDepth = false;
+    if (m_gameLive && m_depthFull)
+    {
+        D3D11_TEXTURE2D_DESC dd{}, cd{};
+        m_depthFull->GetDesc(&dd);
+        if (m_trainDepth) m_trainDepth->GetDesc(&cd);
+        if (!m_trainDepth || cd.Width != dd.Width || cd.Height != dd.Height)
+        {
+            m_trainDepth.Reset();
+            MakeTexture(m_dev.Get(), dd.Width, dd.Height, DXGI_FORMAT_R16_FLOAT, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ, 0,
+                        m_trainDepth.GetAddressOf());
+        }
+        if (m_trainDepth)
+        {
+            m_ctx->CopyResource(m_trainDepth.Get(), m_depthFull.Get());
+            m_trainHasDepth = true;
+        }
+    }
+    m_trainPending = true;
+    m_trainAge = 0;
+}
+
+bool Renderer::TakeTrainingCopy(std::vector<BYTE>& bgra, UINT& w, UINT& h, std::vector<uint16_t>& depth, UINT& dw, UINT& dh, bool& gameDepth)
+{
+    if (!m_trainPending || !m_trainImg) return false;
+    // Not ready yet: try again next frame (after a few frames, wait for it).
+    const UINT flags = ++m_trainAge < 8 ? D3D11_MAP_FLAG_DO_NOT_WAIT : 0;
+    D3D11_MAPPED_SUBRESOURCE ms{};
+    HRESULT hr = m_ctx->Map(m_trainImg.Get(), 0, D3D11_MAP_READ, flags, &ms);
+    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) return false;
+    m_trainPending = false;
+    if (FAILED(hr)) return false;
+    D3D11_TEXTURE2D_DESC d{};
+    m_trainImg->GetDesc(&d);
+    w = d.Width; h = d.Height;
+    bgra.resize((size_t)w * h * 4);
+    for (UINT y = 0; y < h; ++y) memcpy(&bgra[(size_t)y * w * 4], (const BYTE*)ms.pData + (size_t)y * ms.RowPitch, (size_t)w * 4);
+    m_ctx->Unmap(m_trainImg.Get(), 0);
+    depth.clear(); dw = dh = 0;
+    gameDepth = false;
+    if (m_trainHasDepth && m_trainDepth && SUCCEEDED(m_ctx->Map(m_trainDepth.Get(), 0, D3D11_MAP_READ, 0, &ms)))
+    {
+        D3D11_TEXTURE2D_DESC dd{};
+        m_trainDepth->GetDesc(&dd);
+        dw = dd.Width; dh = dd.Height;
+        depth.resize((size_t)dw * dh);
+        for (UINT y = 0; y < dh; ++y) memcpy(&depth[(size_t)y * dw], (const BYTE*)ms.pData + (size_t)y * ms.RowPitch, (size_t)dw * 2);
+        m_ctx->Unmap(m_trainDepth.Get(), 0);
+        gameDepth = true;
     }
     return true;
 }
