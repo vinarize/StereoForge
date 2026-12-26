@@ -534,14 +534,51 @@ float SameSurfaceFill(float2 uv, float n, float a, float2 px)
     return max(n, n + w * (num / den - n));
 }
 
+// A loose strand of hair: thin (background within 12 pixels on both sides,
+// across or up-down) and never solid in the matte (nothing above 0.9 within 3
+// pixels, unlike a finger, whose middle is solid). The matte only half-catches
+// such strands, in patches, so pulling them toward the person's depth moved
+// some pieces and not others: in the shifted eye the strand broke into offset
+// dashes. They're kept at the background's depth instead: whole, where they are.
+// nF: the background's depth beside it.
+bool ThinStrand(float2 uv, float2 px, out float nF)
+{
+    nF = 1.0;
+    bool l = false, r = false, u = false, d = false;
+    [unroll] for (int k = 1; k <= 4; k++)
+    {
+        float t = k * 3.0;
+        float2 pl = uv - float2(t * px.x, 0.0), pr = uv + float2(t * px.x, 0.0);
+        float2 pu = uv - float2(0.0, t * px.y), pd = uv + float2(0.0, t * px.y);
+        bool bl = alphaTex.SampleLevel(linClamp, pl, 0) < 0.1, br = alphaTex.SampleLevel(linClamp, pr, 0) < 0.1;
+        bool bu = alphaTex.SampleLevel(linClamp, pu, 0) < 0.1, bd = alphaTex.SampleLevel(linClamp, pd, 0) < 0.1;
+        if (bl) nF = min(nF, depthTex.SampleLevel(pointClamp, pl, 0));
+        if (br) nF = min(nF, depthTex.SampleLevel(pointClamp, pr, 0));
+        if (bu) nF = min(nF, depthTex.SampleLevel(pointClamp, pu, 0));
+        if (bd) nF = min(nF, depthTex.SampleLevel(pointClamp, pd, 0));
+        l = l || bl; r = r || br; u = u || bu; d = d || bd;
+    }
+    if (!((l && r) || (u && d))) return false;
+    float aMax = 0.0;
+    [unroll] for (int j = -3; j <= 3; j++)
+    {
+        aMax = max(aMax, alphaTex.SampleLevel(linClamp, uv + float2(j * px.x, 0.0), 0));
+        aMax = max(aMax, alphaTex.SampleLevel(linClamp, uv + float2(0.0, j * px.y), 0));
+    }
+    return aMax < 0.9 && nF < 1.0;
+}
+
 float PSThinFill(VSOut i) : SV_Target
 {
     float n = depthTex.SampleLevel(pointClamp, i.uv, 0);
     float a = alphaTex.SampleLevel(linClamp, i.uv, 0);
-    if (softOn <= 0.0 || a <= 0.5) return n;
+    if (softOn <= 0.0 || a <= 0.05) return n;
     float dw, dh;
     depthTex.GetDimensions(dw, dh);
     float2 px = 1.0 / float2(dw, dh);
+    float nStrand;
+    if (ThinStrand(i.uv, px, nStrand)) return lerp(n, min(n, nStrand), softOn);
+    if (a <= 0.5) return n;
     // background within 12 pixels on each side?
     bool l = false, r = false, u = false, d = false;
     [unroll] for (int k = 1; k <= 4; k++)
@@ -581,6 +618,8 @@ float2 PSSoftDepth(VSOut i) : SV_Target
     float dw, dh;
     depthTex.GetDimensions(dw, dh);
     float px = 1.0 / dw;
+    float nStrand;
+    if (ThinStrand(i.uv, 1.0 / float2(dw, dh), nStrand)) return float2(n, -1.0);   // a loose strand stays at the background's depth (PSThinFill)
     float aL = alphaTex.SampleLevel(linClamp, i.uv - float2(2.0 * px, 0.0), 0);
     float aR = alphaTex.SampleLevel(linClamp, i.uv + float2(2.0 * px, 0.0), 0);
     float farDir = aR > aL ? -1.0 : 1.0;                 // toward the background
