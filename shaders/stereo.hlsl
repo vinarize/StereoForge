@@ -607,10 +607,19 @@ bool EdgeSnap(float2 uv, float n, float a, float2 px, out float nOut)
             { fb = ds; cF = pow(max(srcColor.SampleLevel(linClamp, p, 0).rgb, 0.0), 1.0 / 2.2); }
         }
     }
-    if (nb < 0.0 || fb > 8.0 || length(cN - cF) <= 0.15) return false;
-    float dN = length(c0 - cN), dF = length(c0 - cF);
-    if (dN < dF && a > 0.3) { nOut = nb; return true; }
-    if (dF < dN && a < 0.5) { nOut = fb; return true; }
+    float3 v = cF - cN;
+    float con2 = dot(v, v);
+    if (nb < 0.0 || fb > 8.0 || con2 <= 0.0225) return false;
+    // Only a blend of the two sides' colours (on the line between them): a
+    // third colour (bright background showing between a white sleeve and a
+    // hand, nearer the sleeve's colour than the pillar's) is neither side,
+    // and taking the sleeve's depth made a white patch float beside the arm.
+    float t = dot(c0 - cN, v) / con2;
+    if (length(c0 - cN - t * v) > 0.1) return false;
+    // Up only inside the matte's soft outline, not where it reads solid: a
+    // matte that runs two people together covers background between them.
+    if (t < 0.5 && a > 0.3 && a < 0.95) { nOut = nb; return true; }
+    if (t > 0.5 && a < 0.5) { nOut = fb; return true; }
     return false;
 }
 float PSThinFill(VSOut i) : SV_Target
