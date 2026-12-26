@@ -17,6 +17,9 @@ struct Config;
 struct DepthResult;
 class DepthEngine;
 
+// Bench: reads a PNG or JPEG as 32-bit BGRA (rows w * 4 bytes apart).
+bool ReadImageBgra(const std::wstring& path, UINT& w, UINT& h, std::vector<BYTE>& px, std::string& error);
+
 class Renderer
 {
 public:
@@ -54,7 +57,9 @@ public:
 
     // Saves the last side-by-side picture as <base>_3d.png and its depth map
     // as <base>_depth.png. False (with the reason) if there's nothing to save.
-    bool SaveFrame(const std::wstring& base, std::string& error);
+    // Also the picture it was made from, as <base>_src.png (unless saveSource
+    // is false), so the bench can make the same frame again exactly.
+    bool SaveFrame(const std::wstring& base, std::string& error, bool saveSource = true);
     // Training frames: copy the game's picture (and, with game depth live, the
     // depth) to CPU-readable copies now; TakeTrainingCopy hands them out on a
     // later frame, once the copy is done, so nothing waits for the GPU.
@@ -103,6 +108,14 @@ private:
     float m_domOverride = -1.0f;      // A/B hotkey: a dominance used instead of the setting (-1 = none)
 public:
     void SetPreviewShifted(bool on) { m_previewShifted = on; }
+    // Bench: a saved depth map (0 far .. 1 near, after the edge refinement)
+    // used in place of the model's, so a capture's frame comes out the same.
+    // Empty: the model's own.
+    // Bench: the side-by-side picture isn't shared with another program.
+    void SetNoShare(bool on) { m_noShare = on; }
+    // Bench: SaveFrame also writes the in-between steps (<base>_x_*.png).
+    void SetDumpExtras(bool on) { m_dumpExtras = on; }
+    void SetDepthOverride(std::vector<float> d, UINT w, UINT h) { m_inj = std::move(d); m_injW = w; m_injH = h; }
     // Real-world depth: the metric calibration (null: none).
     void SetMetric(class MetricCalibrator* m) { m_metric = m; }
     // Close-up depth: the second depth engine (same model) for the crop pass (null: none).
@@ -122,6 +135,10 @@ public:
     bool PreviewShifted() const { return m_previewShifted; }
     void SetDominanceOverride(float d) { m_domOverride = d; }
     bool MotionCompActive() const { return m_mcActive; }
+private:
+    std::vector<float> m_inj;
+    bool m_noShare = false, m_dumpExtras = false;
+    UINT m_injW = 0, m_injH = 0;
 private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     bool m_havePrevGame = false;
     ComPtr<ID3D11Texture2D> m_depthPrev;

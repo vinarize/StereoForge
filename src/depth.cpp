@@ -170,6 +170,7 @@ namespace
 
     HMODULE g_ort = nullptr;
     AppendDmlFn g_appendDml = nullptr;
+    bool g_cpuOnly = false;   // bench: the CPU instead of DirectML
 
     std::mutex g_ortMu;
 
@@ -179,7 +180,7 @@ namespace
         if (g_ort) return;
         const std::wstring dir = ExeDir();
         // DirectML first, so onnxruntime.dll binds to this copy rather than Windows' older one.
-        if (!LoadLibraryExW((dir + L"\\DirectML.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH))
+        if (!LoadLibraryExW((dir + L"\\DirectML.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH) && !g_cpuOnly)
             throw std::runtime_error("DirectML.dll is missing beside StereoForge.exe (run get_files.bat)");
         HMODULE ort = LoadLibraryExW((dir + L"\\onnxruntime.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (!ort)
@@ -193,7 +194,7 @@ namespace
         auto getBase = reinterpret_cast<GetApiBaseFn>(reinterpret_cast<void*>(GetProcAddress(ort, "OrtGetApiBase")));
         auto appendDml = reinterpret_cast<AppendDmlFn>(
             reinterpret_cast<void*>(GetProcAddress(ort, "OrtSessionOptionsAppendExecutionProvider_DML")));
-        if (!getBase || !appendDml)
+        if (!getBase || (!appendDml && !g_cpuOnly))
             throw std::runtime_error("this onnxruntime.dll has no DirectML support (run get_files.bat again)");
 
         const OrtApi* api = nullptr;
@@ -205,6 +206,8 @@ namespace
         g_appendDml = appendDml;
     }
 }
+
+void DepthEngine::SetCpuOnly(bool on) { g_cpuOnly = on; }
 
 bool DepthEngine::LoadOrt(std::string& error)
 {
@@ -248,8 +251,8 @@ void DepthEngine::Run()
                 so.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
                 for (const auto& o : overrides)
                     Ort::ThrowOnError(Ort::GetApi().AddFreeDimensionOverrideByName(so, o.first.c_str(), o.second));
-                Ort::ThrowOnError(g_appendDml(so, m_device));
-                Log("Depth: preparing %s for %d x %d on GPU %d", Narrow(m_model).c_str(), w, h, m_device);
+                if (!g_cpuOnly) Ort::ThrowOnError(g_appendDml(so, m_device));
+                Log("Depth: preparing %s for %d x %d on %s %d", Narrow(m_model).c_str(), w, h, g_cpuOnly ? "the CPU, not GPU" : "GPU", m_device);
                 const auto t0 = std::chrono::steady_clock::now();
                 session = std::make_unique<Ort::Session>(env, m_model.c_str(), so);
 

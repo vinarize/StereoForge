@@ -414,7 +414,7 @@ bool Renderer::EnsureOutput(UINT eyeW, UINT eyeH)
     // Both eyes side by side, sRGB-typed (Katanga receivers read that as left eye first).
     if (FAILED(MakeTexture(m_dev.Get(), eyeW * 2, eyeH, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
                            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0,
-                           D3D11_RESOURCE_MISC_SHARED, m_out.GetAddressOf())) ||
+                           m_noShare ? 0 : D3D11_RESOURCE_MISC_SHARED, m_out.GetAddressOf())) ||
         FAILED(m_dev->CreateRenderTargetView(m_out.Get(), nullptr, m_outRtv.GetAddressOf())) ||
         FAILED(m_dev->CreateShaderResourceView(m_out.Get(), nullptr, m_outSrv.GetAddressOf())))
     {
@@ -423,7 +423,7 @@ bool Renderer::EnsureOutput(UINT eyeW, UINT eyeH)
         return false;
     }
     ComPtr<IDXGIResource> res;
-    if (FAILED(m_out.As(&res)) || FAILED(res->GetSharedHandle(&m_sharedHandle)) || !m_sharedHandle)
+    if (!m_noShare && (FAILED(m_out.As(&res)) || FAILED(res->GetSharedHandle(&m_sharedHandle)) || !m_sharedHandle))
     {
         Log("Renderer: could not share the side-by-side texture");
         m_out.Reset();
@@ -772,6 +772,38 @@ void Renderer::Draw(ID3D11RenderTargetView* rtv, float x, float y, float w, floa
     m_ctx->Draw(3, 0);
 }
 
+namespace
+{
+    // Bench: a depth map stretched to another size (bilinear).
+    void ResampleDepth(const std::vector<float>& s, UINT sw, UINT sh, std::vector<float>& d, UINT dw, UINT dh)
+    {
+        d.resize((size_t)dw * dh);
+        for (UINT y = 0; y < dh; ++y)
+        {
+            const float fy = std::clamp((y + 0.5f) * sh / dh - 0.5f, 0.0f, (float)sh - 1.0f);
+            const UINT y0 = (UINT)fy, y1 = std::min(y0 + 1, sh - 1);
+            const float ty = fy - y0;
+            for (UINT x = 0; x < dw; ++x)
+            {
+                const float fx = std::clamp((x + 0.5f) * sw / dw - 0.5f, 0.0f, (float)sw - 1.0f);
+                const UINT x0 = (UINT)fx, x1 = std::min(x0 + 1, sw - 1);
+                const float tx = fx - x0;
+                const float a = s[(size_t)y0 * sw + x0] * (1 - tx) + s[(size_t)y0 * sw + x1] * tx;
+                const float b = s[(size_t)y1 * sw + x0] * (1 - tx) + s[(size_t)y1 * sw + x1] * tx;
+                d[(size_t)y * dw + x] = a * (1 - ty) + b * ty;
+            }
+        }
+    }
+    uint16_t ToHalf(float f)
+    {
+        uint32_t x; memcpy(&x, &f, 4);
+        const uint32_t e = (x >> 23) & 0xFF;
+        if (e < 103) return 0;
+        if (e > 142) return (uint16_t)(((x >> 16) & 0x8000) | 0x7BFF);
+        return (uint16_t)(((x >> 16) & 0x8000) | ((e - 112) << 10) | ((x >> 13) & 0x3FF));
+    }
+}
+
 bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT cw, UINT ch, DepthEngine& depth,
                             const Config& cfg, bool showDepth, ID3D11ShaderResourceView* gameDepth, bool sbsInput)
 {
@@ -932,6 +964,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     if (!m_gameLive && depth.Take(r) && r.w > 0 && r.h > 0 && r.gw > 0 && r.gh > 0)
     {
         if (m_metric) m_metric->MainResult(r);
+        if (!m_inj.empty()) ResampleDepth(m_inj, m_injW, m_injH, r.depth, (UINT)r.w, (UINT)r.h);   // bench: the saved depth
         if (EnsureLow(r.w, r.h, r.gw, r.gh))
         {
             AutoConvFromDepth(r, cfg);
@@ -1060,6 +1093,15 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
                                                nullptr, nullptr, nullptr,
                                                m_cropDepthSrv.Get(), m_cropGuideSrv.Get(), m_mcActive ? m_guideSrv.Get() : nullptr };
         Draw(m_depthFullRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psUp.Get(), srvs, useCrop ? 11 : 3);
+        if (!m_inj.empty())
+        {
+            // Bench: the saved depth (made after this pass) instead.
+            std::vector<float> f;
+            ResampleDepth(m_inj, m_injW, m_injH, f, m_fullW, m_fullH);
+            std::vector<uint16_t> hv(f.size());
+            for (size_t i = 0; i < f.size(); ++i) hv[i] = ToHalf(f[i]);
+            m_ctx->UpdateSubresource(m_depthFull.Get(), 0, nullptr, hv.data(), m_fullW * 2, 0);
+        }
     }
 
     m_gt.Mark(m_ctx.Get(), GT_UPSAMPLE);
@@ -1241,7 +1283,7 @@ namespace
     }
 }
 
-bool Renderer::SaveFrame(const std::wstring& base, std::string& error)
+bool Renderer::SaveFrame(const std::wstring& base, std::string& error, bool saveSource)
 {
     if (!m_out) { error = "there's no 3D picture yet (start 3D on a game first)"; return false; }
     auto readBack = [&](ID3D11Texture2D* tex, DXGI_FORMAT fmt, UINT& w, UINT& h, std::vector<BYTE>& px, UINT bpp) -> bool {
@@ -1280,6 +1322,72 @@ bool Renderer::SaveFrame(const std::wstring& base, std::string& error)
             }
             if (!WritePng(base + L"_depth.png", w, h, w, grey.data(), GUID_WICPixelFormat8bppGray, error)) return false;
         }
+    }
+    if (m_dumpExtras)
+    {
+        // Bench: the in-between steps, as 8-bit pictures.
+        auto grey8 = [&](ID3D11Texture2D* t, DXGI_FORMAT f, UINT bpp, int chan, const wchar_t* suffix) {
+            if (!t) return;
+            UINT tw = 0, th = 0;
+            std::vector<BYTE> raw;
+            if (!readBack(t, f, tw, th, raw, bpp)) return;
+            std::vector<BYTE> gy((size_t)tw * th);
+            for (size_t i = 0; i < gy.size(); ++i)
+            {
+                uint16_t v;
+                memcpy(&v, &raw[i * bpp + chan * 2], 2);
+                gy[i] = (BYTE)std::lround(std::clamp(Half(v), 0.0f, 1.0f) * 255.0f);
+            }
+            std::string e2;
+            WritePng(base + suffix, tw, th, tw, gy.data(), GUID_WICPixelFormat8bppGray, e2);
+        };
+        grey8(m_thin.Get(), DXGI_FORMAT_R16_FLOAT, 2, 0, L"_x_thin.png");          // depth after the thin-parts pass (both eyes)
+        grey8(m_soft[0].Get(), DXGI_FORMAT_R16G16_FLOAT, 4, 0, L"_x_eye0.png");    // each eye's depth after the soft edges
+        grey8(m_soft[1].Get(), DXGI_FORMAT_R16G16_FLOAT, 4, 0, L"_x_eye1.png");
+        grey8(m_aux.Get(), DXGI_FORMAT_R16G16_FLOAT, 4, 0, L"_x_gapmask.png");     // where the AI gap fill works
+        if (m_outCopy)
+        {
+            UINT tw = 0, th = 0;
+            std::vector<BYTE> c;
+            if (readBack(m_outCopy.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, tw, th, c, 4))
+            {
+                for (size_t i = 0; i < c.size(); i += 4) { std::swap(c[i], c[i + 2]); c[i + 3] = 255; }
+                std::string e2;
+                WritePng(base + L"_x_beforeai.png", tw, th, tw * 4, c.data(), GUID_WICPixelFormat32bppBGRA, e2);   // the eyes before the AI gap fill
+            }
+        }
+    }
+    if (saveSource && m_src)
+    {
+        std::vector<BYTE> src;
+        if (readBack(m_src.Get(), DXGI_FORMAT_B8G8R8A8_UNORM, w, h, src, 4))
+        {
+            for (size_t i = 3; i < src.size(); i += 4) src[i] = 255;
+            if (!WritePng(base + L"_src.png", w, h, w * 4, src.data(), GUID_WICPixelFormat32bppBGRA, error)) return false;
+        }
+    }
+    return true;
+}
+
+bool ReadImageBgra(const std::wstring& path, UINT& w, UINT& h, std::vector<BYTE>& px, std::string& error)
+{
+    Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
+    Microsoft::WRL::ComPtr<IWICBitmapDecoder> dec;
+    Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> frame;
+    Microsoft::WRL::ComPtr<IWICFormatConverter> conv;
+    HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.GetAddressOf()));
+    if (SUCCEEDED(hr)) hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, dec.GetAddressOf());
+    if (SUCCEEDED(hr)) hr = dec->GetFrame(0, frame.GetAddressOf());
+    if (SUCCEEDED(hr)) hr = factory->CreateFormatConverter(conv.GetAddressOf());
+    if (SUCCEEDED(hr)) hr = conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
+    if (SUCCEEDED(hr)) hr = conv->GetSize(&w, &h);
+    if (SUCCEEDED(hr)) { px.resize((size_t)w * h * 4); hr = conv->CopyPixels(nullptr, w * 4, (UINT)px.size(), px.data()); }
+    if (FAILED(hr))
+    {
+        char b[64];
+        snprintf(b, sizeof(b), "couldn't read the picture (0x%08lX)", (unsigned long)hr);
+        error = b;
+        return false;
     }
     return true;
 }

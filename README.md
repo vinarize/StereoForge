@@ -206,8 +206,19 @@ They're kept at the end of the settings file as `[game: program.exe]` sections, 
   developer needs to find the cause. Attach it (and the log) when you report it.
 - If a game gives no picture at all in fullscreen, StereoForge says so: exclusive fullscreen can't be
   captured by Windows, so switch the game to borderless (or windowed) fullscreen.
-- **Ctrl+Alt+P** saves what StereoForge is showing (the side-by-side picture and the depth map) in
-  the `captures` folder. Handy for showing a problem.
+- **Ctrl+Alt+P** saves what StereoForge is showing (the side-by-side picture, the depth map, and the
+  original picture as `_src.png`) in the `captures` folder. Handy for showing a problem.
+
+### Bench mode (for testing changes)
+
+`StereoForge.exe --bench <picture or folder> <output folder>` runs saved pictures through the real 3D
+engine and writes both eyes, with no game or 3D monitor needed. It reads `<name>_src.png` (saved with
+every capture) or any PNG/JPEG, and uses the capture's saved depth beside it, so a capture's frame
+comes out the same. Options: `--frames N`, `--mode video|game|keep`, `--set key=value` (any setting,
+any number of times), `--shaders <folder>`, `--ini <file>`, `--cpu` (models on the CPU),
+`--full-eyes`, `--model-depth` (the model's own depth), `--dump` (the in-between steps as
+`_x_*.png`). It never changes your settings file. It also runs under Wine with a software renderer,
+which is how changes are tested without a graphics card.
 - Tray menu > **Keep HUD boxes flat**: ready-made boxes (crosshair, corners) that stay at the screen
   instead of taking on odd depth. Your own go in `flat_rects`. The depth view shows them in blue.
 

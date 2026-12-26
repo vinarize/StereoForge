@@ -35,6 +35,9 @@ public:
     // start-up, before Leia's 3D runtime: that one brings its own copies of
     // the Visual C++ runtime, which ONNX Runtime can't load against.
     static bool LoadOrt(std::string& error);
+    // Bench: run the models on the CPU instead of DirectML (no graphics card
+    // needed, e.g. under Wine). Set before anything starts.
+    static void SetCpuOnly(bool on);
 
     // rawOut: give the model's own output unchanged (no 0..1 mapping, no
     // smoothing), for the metric model that calibrates real-world depth.

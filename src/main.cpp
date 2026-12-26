@@ -2860,6 +2860,197 @@ namespace
         }
     }
 
+    // ---- The bench: saved pictures through the real 3D path, both eyes to PNGs.
+    // StereoForge.exe --bench <picture or folder> <output folder> [options]
+    //   --frames N      frames per picture (default 24): the depth, close-up and
+    //                   matte models finish and the steadying settles
+    //   --cpu           the models on the CPU (no DirectML), e.g. under Wine
+    //   --mode M        video (default), game, or keep (as the settings file says)
+    //   --set key=value a setting, after the mode (any number of them)
+    //   --shaders DIR   stereo.hlsl and gapnet.hlsl from another folder
+    //   --ini FILE      another settings file (never written to)
+    //   --full-eyes     each eye at the picture's full width (Stereo Loom output)
+    //                   instead of half (the built-in weave, as captures are)
+    //   --dump          also the in-between steps: <name>_x_*.png
+    //   --model-depth   the depth model's own depth even where a saved one is
+    //                   beside the picture (<name>_depth.png, used by default)
+    // Pictures: <name>_src.png (saved with every capture), or any PNG/JPEG; a
+    // capture's <name>_3d.png gives its left eye, stretched back to full width.
+    // Writes <output>\<name>_3d.png and _depth.png, and bench.log.
+    int BenchMain(int argc, wchar_t** argv)
+    {
+        std::wstring in = argc > 2 ? argv[2] : L"", out = argc > 3 ? argv[3] : L"", shaderDir, ini, mode = L"video";
+        int frames = 24;
+        bool cpu = false, useSaved = true, fullEyes = false, dump = false;
+        std::vector<std::pair<std::wstring, std::wstring>> sets;
+        for (int i = 4; i < argc; ++i)
+        {
+            const std::wstring a = argv[i];
+            const bool more = i + 1 < argc;
+            if (a == L"--frames" && more) frames = std::max(3, _wtoi(argv[++i]));
+            else if (a == L"--cpu") cpu = true;
+            else if (a == L"--model-depth") useSaved = false;
+            else if (a == L"--full-eyes") fullEyes = true;
+            else if (a == L"--dump") dump = true;
+            else if (a == L"--mode" && more) mode = argv[++i];
+            else if (a == L"--shaders" && more) shaderDir = argv[++i];
+            else if (a == L"--ini" && more) ini = argv[++i];
+            else if (a == L"--set" && more)
+            {
+                const std::wstring kv = argv[++i];
+                const size_t eq = kv.find(L'=');
+                if (eq != std::wstring::npos) sets.push_back({ kv.substr(0, eq), kv.substr(eq + 1) });
+            }
+        }
+        if (in.empty() || out.empty()) return 1;
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        CreateDirectoryW(out.c_str(), nullptr);
+        g.dir = ExeDir();
+        g.logPath = out + L"\\bench.log";
+        LogInit(g.logPath);
+        Log("StereoForge v57d bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
+        if (shaderDir.empty()) shaderDir = g.dir + L"\\shaders";
+        g.shaderPath = shaderDir + L"\\stereo.hlsl";
+        g.cfgPath = ini.empty() ? g.dir + L"\\StereoForge.ini" : ini;
+        if (!g.base.Load(g.cfgPath)) Log("Bench: no settings file; defaults");
+        g.cfg = g.base;
+        if (mode == L"video") g.cfg.ApplyMode(true);
+        else if (mode == L"game") g.cfg.ApplyMode(false);
+        for (const auto& kv : sets)
+            if (!g.cfg.Set(kv.first, kv.second)) Log("Bench: %s isn't a setting", Narrow(kv.first).c_str());
+            else Log("Bench: %s = %s", Narrow(kv.first).c_str(), Narrow(kv.second).c_str());
+        g.cfg.halfWidthEyes = !fullEyes;   // as on the Odyssey with the built-in weave (each eye half the width)
+        DepthEngine::SetCpuOnly(cpu);
+
+        if (!g.renderer.Init(g.cfg.gpuIndex)) { Log("Bench: no Direct3D 11"); return 2; }
+        g.renderer.SetNoShare(true);
+        g.renderer.SetDumpExtras(dump);
+        if (!g.renderer.LoadShaders(g.shaderPath)) { Log("Bench: shader error: %s", g.renderer.ShaderError().c_str()); return 3; }
+        g.renderer.LoadGapNet(shaderDir + L"\\gapnet.hlsl", g.dir + L"\\models\\gapnet.bin");
+        {
+            std::string err;
+            if (!DepthEngine::LoadOrt(err)) { Log("Bench: %s", err.c_str()); return 4; }
+        }
+        g.renderer.SetMetric(&g.metric);
+        g.renderer.SetCropEngine(&g.cropDepth);
+        g.renderer.SetMatteEngine(&g.matte);
+        if (!StartDepth()) return 5;
+        UpdateRealDepth(false);
+        UpdateSoft(false);
+        auto idle = [](DWORD timeoutMs) {
+            const DWORD t0 = GetTickCount();
+            Sleep(30);
+            while ((g.depth.Busy() || g.cropDepth.Busy() || g.matte.Busy()) && GetTickCount() - t0 < timeoutMs) Sleep(10);
+        };
+        {
+            const DWORD t0 = GetTickCount();   // the models loaded and warmed up
+            while (!g.depth.Ready() && !g.depth.Failed() && GetTickCount() - t0 < 900000) Sleep(50);
+            idle(900000);
+            Log("Bench: models ready after %.1f s", (GetTickCount() - t0) / 1000.0);
+        }
+
+        // The pictures.
+        std::vector<std::wstring> files;
+        const DWORD attr = GetFileAttributesW(in.c_str());
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY))
+        {
+            WIN32_FIND_DATAW fd{};
+            HANDLE h = FindFirstFileW((in + L"\\*").c_str(), &fd);
+            std::vector<std::wstring> all;
+            if (h != INVALID_HANDLE_VALUE)
+            {
+                do if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) all.push_back(fd.cFileName);
+                while (FindNextFileW(h, &fd));
+                FindClose(h);
+            }
+            std::sort(all.begin(), all.end());
+            auto ends = [](const std::wstring& s, const wchar_t* e) { const size_t n = wcslen(e); return s.size() >= n && _wcsicmp(s.c_str() + s.size() - n, e) == 0; };
+            for (const auto& f : all)
+            {
+                if (!(ends(f, L".png") || ends(f, L".jpg") || ends(f, L".jpeg")) || ends(f, L"_depth.png")) continue;
+                if (ends(f, L"_3d.png"))   // a capture: only if its source wasn't saved with it
+                {
+                    const std::wstring src = f.substr(0, f.size() - 7) + L"_src.png";
+                    if (std::find(all.begin(), all.end(), src) != all.end()) continue;
+                }
+                files.push_back(in + L"\\" + f);
+            }
+        }
+        else files.push_back(in);
+
+        int done = 0;
+        for (const auto& path : files)
+        {
+            UINT w = 0, h = 0;
+            std::vector<BYTE> px;
+            std::string err;
+            if (!ReadImageBgra(path, w, h, px, err)) { Log("Bench: %s: %s", Narrow(path).c_str(), err.c_str()); continue; }
+            std::wstring name = path.substr(path.find_last_of(L"\\/") + 1);
+            name = name.substr(0, name.find_last_of(L'.'));
+            auto cut = [&](const wchar_t* e) { const size_t n = wcslen(e); if (name.size() > n && name.compare(name.size() - n, n, e) == 0) { name.resize(name.size() - n); return true; } return false; };
+            if (cut(L"_3d"))
+            {
+                // A capture's left eye (half the width on the Odyssey), stretched back.
+                std::vector<BYTE> full((size_t)w * h * 4);
+                for (UINT y = 0; y < h; ++y)
+                    for (UINT x = 0; x < w; ++x)
+                        memcpy(&full[((size_t)y * w + x) * 4], &px[((size_t)y * w + x / 2) * 4], 4);
+                px.swap(full);
+                Log("Bench: %s is a capture without its source: its left eye is used", Narrow(name).c_str());
+            }
+            else cut(L"_src");
+            // The capture's saved depth, if there is one beside it: the depth model's
+            // own is replaced by it (the same frame exactly, without the model).
+            {
+                const std::wstring dir = path.substr(0, path.find_last_of(L"\\/") + 1);
+                UINT dw = 0, dh = 0;
+                std::vector<BYTE> dp;
+                std::string derr;
+                std::vector<float> dv;
+                if (useSaved && GetFileAttributesW((dir + name + L"_depth.png").c_str()) != INVALID_FILE_ATTRIBUTES &&
+                    ReadImageBgra(dir + name + L"_depth.png", dw, dh, dp, derr))
+                {
+                    dv.resize((size_t)dw * dh);
+                    for (size_t i = 0; i < dv.size(); ++i) dv[i] = dp[i * 4 + 1] / 255.0f;
+                    Log("Bench: %s: its saved depth (%u x %u) is used", Narrow(name).c_str(), dw, dh);
+                }
+                g.renderer.SetDepthOverride(std::move(dv), dw, dh);
+            }
+
+            Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+            D3D11_TEXTURE2D_DESC td{};
+            td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA init{ px.data(), w * 4, 0 };
+            if (FAILED(g.renderer.Device()->CreateTexture2D(&td, &init, tex.GetAddressOf()))) { Log("Bench: no texture for %s", Narrow(name).c_str()); continue; }
+
+            // Each picture from scratch: nothing carried over from the last one.
+            g.renderer.ReleaseFrameResources();
+            g.depth.ResetHistory();
+            g.cropDepth.ResetHistory();
+            g.matte.ResetHistory();
+            const DWORD t0 = GetTickCount();
+            bool ok = true;
+            for (int i = 0; i < frames && ok; ++i)
+            {
+                ok = g.renderer.ProcessFrame(tex.Get(), 0, 0, w, h, g.depth, g.cfg, false);
+                g.renderer.Context()->Flush();
+                if (i < frames - 8) idle(300000);   // the models' results come in; then the steadying settles
+                else Sleep(5);
+            }
+            if (!ok) { Log("Bench: %s: GPU error", Narrow(name).c_str()); continue; }
+            if (!g.renderer.SaveFrame(out + L"\\" + name, err, false)) { Log("Bench: %s: %s", Narrow(name).c_str(), err.c_str()); continue; }
+            ++done;
+            Log("Bench: %s done in %.1f s (soft %s, close-up %s, steady %s, AI gap %s)", Narrow(name).c_str(), (GetTickCount() - t0) / 1000.0,
+                g.renderer.SoftActive() ? "on" : "off", g.renderer.CropActive() ? "on" : "off", g.renderer.SteadyActive() ? "on" : "off",
+                g.renderer.GapNetReady() && g.cfg.aiGapFill ? "on" : "off");
+        }
+        Log("Bench: %d of %u pictures", done, (unsigned)files.size());
+        g.depth.Stop(); g.cropDepth.Stop(); g.matte.Stop();
+        return done == (int)files.size() && done > 0 ? 0 : 6;
+    }
+
     void AutoAttach()
     {
         if (!g.cfg.autoStart) return;
@@ -3076,6 +3267,11 @@ static void StartWatchdog()
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
 {
     SetUnhandledExceptionFilter(CrashFilter);
+    {
+        int argc = 0;
+        wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        if (argv && argc > 1 && wcscmp(argv[1], L"--bench") == 0) return BenchMain(argc, argv);
+    }
     HANDLE single = CreateMutexW(nullptr, TRUE, L"StereoForge.SingleInstance");
     if (GetLastError() == ERROR_ALREADY_EXISTS)
     {
@@ -3106,7 +3302,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v57c starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v57d starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

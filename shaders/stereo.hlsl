@@ -635,8 +635,9 @@ float PSThinFill(VSOut i) : SV_Target
     float2 px = 1.0 / float2(dw, dh);
     float nStrand;
     if (a > 0.05 && ThinStrand(i.uv, px, nStrand)) return n;   // a loose strand keeps the depth model's own depth
-    float nSnap;
-    if (EdgeSnap(i.uv, n, a, px, nSnap)) return lerp(n, nSnap, softOn);
+    // EdgeSnap (above) is off: on the bench (StereoForge --bench) its pixel-by-
+    // pixel choices left speckles and a floating white patch beside a raised
+    // sleeve, which outweighed the rounder thumb it gave. Kept for tuning.
     if (a <= 0.5) return n;
     // background within 12 pixels on each side?
     bool l = false, r = false, u = false, d = false;
