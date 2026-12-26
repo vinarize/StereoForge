@@ -2876,6 +2876,7 @@ namespace
     //                   beside the picture (<name>_depth.png, used by default)
     // Pictures: <name>_src.png (saved with every capture), or any PNG/JPEG; a
     // capture's <name>_3d.png gives its left eye, stretched back to full width.
+    // A picture's own settings can go in <name>_set.txt beside it (key = value).
     // Writes <output>\<name>_3d.png and _depth.png, and bench.log.
     int BenchMain(int argc, wchar_t** argv)
     {
@@ -2908,7 +2909,7 @@ namespace
         g.dir = ExeDir();
         g.logPath = out + L"\\bench.log";
         LogInit(g.logPath);
-        Log("StereoForge v57d bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
+        Log("StereoForge v57e bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
         if (shaderDir.empty()) shaderDir = g.dir + L"\\shaders";
         g.shaderPath = shaderDir + L"\\stereo.hlsl";
         g.cfgPath = ini.empty() ? g.dir + L"\\StereoForge.ini" : ini;
@@ -2920,6 +2921,7 @@ namespace
             if (!g.cfg.Set(kv.first, kv.second)) Log("Bench: %s isn't a setting", Narrow(kv.first).c_str());
             else Log("Bench: %s = %s", Narrow(kv.first).c_str(), Narrow(kv.second).c_str());
         g.cfg.halfWidthEyes = !fullEyes;   // as on the Odyssey with the built-in weave (each eye half the width)
+        const Config runCfg = g.cfg;
         DepthEngine::SetCpuOnly(cpu);
 
         if (!g.renderer.Init(g.cfg.gpuIndex)) { Log("Bench: no Direct3D 11"); return 2; }
@@ -3025,6 +3027,26 @@ namespace
             D3D11_SUBRESOURCE_DATA init{ px.data(), w * 4, 0 };
             if (FAILED(g.renderer.Device()->CreateTexture2D(&td, &init, tex.GetAddressOf()))) { Log("Bench: no texture for %s", Narrow(name).c_str()); continue; }
 
+            // Settings for this picture alone: <name>_set.txt beside it (key = value
+            // lines), on top of the run's own.
+            {
+                g.cfg = runCfg;
+                const std::wstring dir = path.substr(0, path.find_last_of(L"\\/") + 1);
+                if (FILE* sf = _wfopen((dir + name + L"_set.txt").c_str(), L"rb"))
+                {
+                    char line[512];
+                    while (fgets(line, sizeof(line), sf))
+                    {
+                        std::wstring l = Widen(line);
+                        const size_t eq = l.find(L'=');
+                        if (eq == std::wstring::npos) continue;
+                        auto trim = [](std::wstring t) { while (!t.empty() && iswspace(t.back())) t.pop_back(); size_t i = 0; while (i < t.size() && iswspace(t[i])) ++i; return t.substr(i); };
+                        const std::wstring k = trim(l.substr(0, eq)), v = trim(l.substr(eq + 1));
+                        if (!g.cfg.Set(k, v)) Log("Bench: %s: %s isn't a setting", Narrow(name).c_str(), Narrow(k).c_str());
+                    }
+                    fclose(sf);
+                }
+            }
             // Each picture from scratch: nothing carried over from the last one.
             g.renderer.ReleaseFrameResources();
             g.depth.ResetHistory();
@@ -3032,11 +3054,22 @@ namespace
             g.matte.ResetHistory();
             const DWORD t0 = GetTickCount();
             bool ok = true;
+            // First until the depth map (and the matte, with soft edges) is in, then
+            // the set number of frames: the models' newer results come in, then
+            // the steadying settles.
+            const bool wantSoft = g.cfg.softEdges && g.matte.Ready();
+            for (int i = 0; i < 80 && ok && !(g.renderer.HasDepth() && (!wantSoft || g.renderer.SoftActive())); ++i)
+            {
+                ok = g.renderer.ProcessFrame(tex.Get(), 0, 0, w, h, g.depth, g.cfg, false);
+                g.renderer.Context()->Flush();
+                idle(300000);
+            }
+            if (!g.renderer.HasDepth()) Log("Bench: %s: no depth map came", Narrow(name).c_str());
             for (int i = 0; i < frames && ok; ++i)
             {
                 ok = g.renderer.ProcessFrame(tex.Get(), 0, 0, w, h, g.depth, g.cfg, false);
                 g.renderer.Context()->Flush();
-                if (i < frames - 8) idle(300000);   // the models' results come in; then the steadying settles
+                if (i < frames / 2) idle(300000);
                 else Sleep(5);
             }
             if (!ok) { Log("Bench: %s: GPU error", Narrow(name).c_str()); continue; }
@@ -3302,7 +3335,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v57d starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v57e starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
