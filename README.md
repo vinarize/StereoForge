@@ -219,6 +219,13 @@ It won't for games with anti-cheat.
 
 ## Comfort and image quality
 
+- **AI gap fill** (tray menu > Picture extras, beta, off by default; needs `models\gapnet.bin`): when a near
+  object (a head, an arm, a guitar) shifts sideways in the 3D eye, it uncovers a strip of background the flat
+  picture never showed. Normally that strip is made by stretching what's beside it, which smears the object's
+  colour into it and looks blurry. With this on, the strip is first filled from the background side only, then
+  a small trained network redraws it (grass, wall, sky continued instead of streaks). It runs on the graphics
+  card every frame, only near the gaps, in the eye(s) carrying most of the 3D. It was trained on gameplay and
+  video frames, so it's a best guess at what's hidden, not the real thing. (`ai_gap_fill`)
 - **Automatic pop-out** (tray menu > Picture extras, on in game and video mode; AI depth only): finds the main subject
   and keeps it the same small way out of the screen in every shot. Without it, a close-up's face comes out
   about four times as far as a person in a wider shot, which shows more ghosting and is harder on the eyes.

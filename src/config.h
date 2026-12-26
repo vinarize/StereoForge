@@ -109,6 +109,7 @@ struct Config
     int   softEvery = 3;           // the matte on every Nth depth map (moved with the picture in between)
     float outputWidthMm = 0.0f;    // (not saved) width of the 3D picture on the screen, set each frame
     float dominance = 0.8f;    // with a dominant eye: the other eye's share of the 3D shift (1 = all, 0.5 = even)
+    bool  aiGapFill = false;          // AI gap fill: a trained network redraws the gaps beside near objects
     bool  autoConvergence = true;    // automatic pop-out: keeps the main subject the same way out of the screen in every shot (AI depth)
     float gapFill = 0.0f;      // 0..1: gaps behind objects filled from the background instead of stretched (off by default)
     float shiftSharpen = 0.4f;   // 0..1: light sharpening of the shifted eye(s)

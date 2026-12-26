@@ -78,7 +78,7 @@ namespace
         ID_PROF_EXP_FIRST = 1300,   // + index into g.profMenu
         ID_PROF_IMPORT = 1299,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
-        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_REAL_DEPTH, ID_CROP_PASS, ID_STEADY, ID_SOFT_EDGES, ID_MODE_GAME, ID_MODE_VIDEO, ID_MODE_AUTO, ID_MODE_CUSTOM, ID_COLLECT, ID_TRAINING_FOLDER, ID_AUTO_CONV, ID_DONATE,
+        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_REAL_DEPTH, ID_CROP_PASS, ID_STEADY, ID_SOFT_EDGES, ID_MODE_GAME, ID_MODE_VIDEO, ID_MODE_AUTO, ID_MODE_CUSTOM, ID_COLLECT, ID_TRAINING_FOLDER, ID_AUTO_CONV, ID_DONATE, ID_AI_GAP,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -1245,6 +1245,9 @@ namespace
         if (StartDepth()) Notify(L"Switching to " + g.modelLabel + L" (takes a few seconds)");
     }
 
+    void LoadGapNet();
+    void WeaveIfDue();
+
     void ReloadSettings(bool quiet = false)
     {
         const Config old = g.cfg;
@@ -1254,6 +1257,7 @@ namespace
         StampSettings();
         if (!g.renderer.LoadShaders(g.shaderPath))
             Notify(L"Shader error (kept the old shaders):\n" + Widen(g.renderer.ShaderError()).substr(0, 200), true);
+        LoadGapNet();
         UseSettingsFor(g.profile);   // the game's own settings again (they may have changed too)
         if (old.output != g.cfg.output && g.active) { HWND t = g.target; Stop3D(nullptr, true); Start3D(t); }
         Notify(quiet ? L"Settings file changed: reloaded it" : L"Settings reloaded");
@@ -1637,6 +1641,9 @@ namespace
         }
         AppendMenuW(xM, MF_STRING | (g.cfg.cropPass ? MF_CHECKED : 0), ID_CROP_PASS,
                     L"Sharper close-up depth (runs the depth model again: costs GPU time)");
+        AppendMenuW(xM, MF_STRING | (g.cfg.aiGapFill ? MF_CHECKED : 0) | (g.renderer.GapNetReady() ? 0 : MF_GRAYED), ID_AI_GAP,
+                    g.renderer.GapNetReady() ? L"AI gap fill (beta): redraws the background beside near objects"
+                                             : L"AI gap fill (beta): models\\gapnet.bin missing");
         AppendMenuW(xM, MF_STRING | (g.cfg.autoConvergence ? MF_CHECKED : 0), ID_AUTO_CONV,
                     L"Automatic pop-out (the main subject comes out the same in every shot)");
         AppendMenuW(xM, MF_STRING | (g.cfg.gapFill > 0.0f ? MF_CHECKED : 0), ID_GAP_FILL,
@@ -1947,6 +1954,16 @@ namespace
                      : g.cfg.mode == 3 ? (std::wstring(L"Auto mode: video mode for browsers and video players, game mode for everything else.") +
                                           (g.active ? (g_modeVideo ? L" (Video mode now.)" : L" (Game mode now.)") : L""))
                      : L"Custom: the extras stay as you set them.");
+            }
+            else if (id == ID_AI_GAP)
+            {
+                const Config old = g.cfg;
+                g.cfg.aiGapFill = !g.cfg.aiGapFill;
+                SaveSettings();
+                SettingsChanged(old);
+                Log("AI gap fill %s", g.cfg.aiGapFill ? "on" : "off");
+                Notify(g.cfg.aiGapFill ? L"AI gap fill on: the strips of background beside near objects are redrawn instead of stretched."
+                                       : L"AI gap fill off: gaps are stretched as before.");
             }
             else if (id == ID_AUTO_CONV)
             {
@@ -2331,6 +2348,8 @@ namespace
         }
         g.renderer.SetMetric(&g.metric);
         g.renderer.SetCropEngine(&g.cropDepth);
+        g.renderer.SetYield([] { WeaveIfDue(); });   // the new renderer needs the mid-frame weave again
+        LoadGapNet();
         g.weaveTimer.Init(g.renderer.Device());
         g.renderer.SetMatteEngine(&g.matte);
         g.matte.Stop(); g.matteOn = false;
@@ -2493,6 +2512,12 @@ namespace
                 g.directShown = false;
             }
         }
+    }
+
+    // AI gap fill: its shaders and trained weights (the menu item is greyed out without them).
+    void LoadGapNet()
+    {
+        g.renderer.LoadGapNet(g.dir + L"\\shaders\\gapnet.hlsl", g.dir + L"\\models\\gapnet.bin");
     }
 
     // From inside the renderer's work on a new frame: if a screen refresh has
@@ -3076,7 +3101,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v56g starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v57 starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
@@ -3122,6 +3147,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         MessageBoxW(nullptr, (L"The shaders didn't compile:\n\n" + Widen(g.renderer.ShaderError())).c_str(), L"StereoForge", MB_ICONERROR);
         return 1;
     }
+    LoadGapNet();
 
     {
         std::string err;

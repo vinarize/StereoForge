@@ -11,3 +11,6 @@ __pycache__/
 StereoForge.ini
 StereoForge.log
 build/
+
+# AI gap fill weights trained on personal frames: not published
+models/gapnet.bin

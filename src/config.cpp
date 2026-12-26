@@ -151,6 +151,7 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"collect_every") collectEvery = ToFloat(val, collectEvery);
     else if (key == L"soft_edges") softEdges = ToBool(val);
     else if (key == L"auto_convergence") autoConvergence = ToBool(val);
+    else if (key == L"ai_gap_fill") aiGapFill = ToBool(val);
     else if (key == L"soft_every") softEvery = (int)ToFloat(val, (float)softEvery);
     else if (key == L"crop_size") cropSize = ToFloat(val, cropSize);
     else if (key == L"crop_every") cropEvery = (int)ToFloat(val, (float)cropEvery);
@@ -533,6 +534,9 @@ bool Config::Save(const std::wstring& path) const
         "# the screen in every shot, so close-ups don't fly out much further than wide shots. It glides\n"
         "# slowly and only jumps at scene cuts. The pop-out slider (convergence) then sets how far the subject comes out.\n"
         "auto_convergence = %s\n"
+        "# AI gap fill (beta): a small trained network redraws the strip of background beside near objects\n"
+        "# that the flat picture never showed (instead of stretching what's beside it). Needs models\\gapnet.bin.\n"
+        "ai_gap_fill = %s\n"
         "# Minutes with 3D off before the depth model is unloaded to free graphics memory (0 = never).\n"
         "idle_unload_minutes = %d\n"
         "\n"
@@ -543,7 +547,7 @@ bool Config::Save(const std::wstring& path) const
         nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, Narrow(srPath).c_str(), b(showStats),
         dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeGrow, edgeSmooth, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs", b(motionComp), b(steadyEdges), mode == 1 ? "game" : mode == 2 ? "video" : mode == 3 ? "auto" : "custom", b(collectFrames), collectEvery,
         b(realDepth), Narrow(realDepthModel).c_str(), roundness, ipdMm, screenWidthMm, realDepthEvery,
-        b(cropPass), cropSize, cropEvery, b(softEdges), softEvery, b(autoConvergence),
+        b(cropPass), cropSize, cropEvery, b(softEdges), softEvery, b(autoConvergence), b(aiGapFill),
         idleUnloadMinutes, gpuIndex);
 
     if (!extraLines.empty())

@@ -32,7 +32,7 @@ cbuffer Params : register(b0)
     float  sharpen;      // 0..1: sharpen the shifted eye(s), against the slight blur of resampling
     float  edgeGrow;     // AI depth: pixels to grow near edges by, sideways (0..8)
     float  edgeSmooth;   // AI depth: up-and-down smoothing (Gaussian sigma, pixels)
-    float  padMem;       // (was background memory, removed in v55)
+    float  aiGap;        // AI gap fill: 1 = pre-fill the gaps from the background side and mark them (second target) for the network
     float  cropOn;       // close-up depth: how much of the sharper crop depth to use (0..1)
     float4 cropRect;     // close-up depth: the crop, x, y, width, height (fractions of the picture)
     float  softOn;       // soft hair edges: how much (0..1; fades in and out)
@@ -621,8 +621,9 @@ float2 PSSoftDepth(VSOut i) : SV_Target
     return float2(n + w * (nN - n), swapSide ? nF : -1.0);
 }
 
-float4 PSStereo(VSOut i) : SV_Target
+float4 StereoMain(VSOut i, out float4 aux)
 {
+    aux = 0.0;
     float2 uv = i.uv;
     float2 foot = float2(abs(ddx(uv.x)), abs(ddy(uv.y)));   // before any branch: one output pixel, in picture UV
 
@@ -737,7 +738,7 @@ float4 PSStereo(VSOut i) : SV_Target
     // background's own texture.
     float2 cpos = suv;    // where this pixel's colour came from (moves into the background when a gap is filled)
     float  filled = 0.0;  // how much of the colour is gap fill or memory
-    if (gapFill > 0.0)
+    if (gapFill > 0.0 || aiGap > 0.0)
     {
         // Judged from the whole edge, not a few pixels of it: the depth on
         // the near side and the far side within one shift's reach.
@@ -765,6 +766,26 @@ float4 PSStereo(VSOut i) : SV_Target
         // Mirrored gap fill (if on): only
         // real gaps, and only the lower part of the wall (higher up is
         // usually softly-edged content such as an ear).
+        // AI gap fill: the whole gap (wherever the search landed on the wall
+        // between the object and the background) takes the background just
+        // beyond it, repeated, and is marked for the network, which redraws it.
+        if (aiGap > 0.0 && side > 0.0 && gapPx >= 3.0 && f > 0.04 && f < 0.92)
+        {
+            float lo = 0.0, hi = reach;
+            [unroll] for (int b2 = 0; b2 < 7; b2++)   // where the background starts beyond the edge
+            {
+                float mid = 0.5 * (lo + hi);
+                if (depthTex.SampleLevel(linClamp, suv + float2(dir * mid, 0.0), 0) <= nFar + 0.25 * range) hi = mid;
+                else lo = mid;
+            }
+            float2 p = suv + float2(dir * (hi + px), 0.0);
+            col = Fetch(p, foot);
+            cpos = p;
+            filled = 1.0;
+            aux = float4(1.0, nFar, 0.0, 0.0);
+        }
+        else if (aiGap > 0.0)
+            aux = float4(0.0, nHit, 0.0, 0.0);
         float w = smoothstep(4.0, 8.0, gapPx) * smoothstep(0.05, 0.12, f) * (1.0 - smoothstep(0.55, 0.7, f)) * gapFill * side
                 * (1.0 - filled);
         if (w > 0.0)
@@ -823,6 +844,20 @@ float4 PSStereo(VSOut i) : SV_Target
         col = max(col + (col - around) * sharpen * sharpK * 0.8, floorC);
     }
     return float4(Deghost(col) * fade, 1.0);
+}
+
+// The 3D picture, plus (second target, only bound for the AI gap fill) where
+// the gaps are and this eye's depth.
+struct StereoOut
+{
+    float4 col : SV_Target0;
+    float4 aux : SV_Target1;
+};
+StereoOut PSStereo(VSOut i)
+{
+    StereoOut o;
+    o.col = StereoMain(i, o.aux);
+    return o;
 }
 
 // ---------------------------------------------------------------------------

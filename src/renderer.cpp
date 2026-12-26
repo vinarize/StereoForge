@@ -47,7 +47,7 @@ namespace
         float sharpen;
         float edgeGrow;
         float edgeSmooth;
-        float memOn;
+        float aiGap;           // AI gap fill: pre-fill and mark the gaps (second target)
         float cropOn;          // close-up depth: weight (0..1), plus 2 with motion compensation
         float cropRect[4];     // close-up depth: x, y, width, height
         float softOn;          // soft hair edges: how much (0..1)
@@ -249,6 +249,7 @@ void Renderer::ReleaseFrameResources()
     m_thin.Reset(); m_thinSrv.Reset(); m_thinRtv.Reset();
     m_alphaW = m_alphaH = 0; m_softW = m_softH = 0; m_haveAlpha = false; m_softWeight = 0.0f; m_alphaTag = -100;
     m_testScene = false;
+    ReleaseGapNet();
     m_small.Reset(); m_smallRtv.Reset(); m_smallW = m_smallH = 0; m_pendingSlot = -1;
     for (int i = 0; i < kRing; ++i) { m_staging[i].Reset(); m_slotFrame[i] = -1; }
     m_cropSmall.Reset(); m_cropSmallRtv.Reset();
@@ -733,7 +734,7 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     // In the depth model's pixels: a 518-wide model needs about twice the
     // growth (in output pixels) of a 1024-wide one, its edges being that much coarser.
     p.edgeGrow = m_guideW > 0 ? std::min(8.0f, std::round(cfg.edgeGrow * (float)m_fullW / (float)m_guideW)) : 0.0f;
-    p.memOn = 0.0f;
+    p.aiGap = m_paramAiGap;
     p.cropOn = m_paramCropOn;
     p.softOn = m_paramSoftOn;
     p.cropRect[0] = m_cropShow.x; p.cropRect[1] = m_cropShow.y; p.cropRect[2] = m_cropShow.w; p.cropRect[3] = m_cropShow.h;
@@ -1173,7 +1174,11 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     AutoConvStep(cfg);   // the screen depth for this frame's eyes
 
     // 4. Both eyes, side by side.
+    m_aiGapOn = cfg.aiGapFill && m_gapReady && !showDepth && !m_previewShifted && EnsureGapNet(eyeW, eyeH);
+    m_gapEye[0] = m_gapEye[1] = false;
     DrawEyes(cfg, showDepth, stereoDepth, eyeW, eyeH);
+    if (m_aiGapOn) RunGapNet(eyeW, eyeH);
+    m_aiGapOn = false;
     m_outFresh = false;
     m_gt.Mark(m_ctx.Get(), GT_EYES);
     m_gt.End(m_ctx.Get());
@@ -1368,6 +1373,11 @@ void Renderer::DrawEyes(const Config& cfg, bool showDepth, ID3D11ShaderResourceV
         ID3D11ShaderResourceView* eyeDepth = stereoDepth;
         const bool soft = m_softFrame && !showDepth && m_eyeScale > 0.0f;
         m_paramSoftOn = soft ? m_softWeight : 0.0f;
+        // AI gap fill: in the eye(s) carrying at least a quarter of the shift
+        // (the dominant eye's gaps are small, and stretching suits them).
+        const bool gapEye = m_aiGapOn && m_eyeScale >= 0.5f;
+        m_gapEye[eye] = gapEye;
+        m_paramAiGap = gapEye ? 1.0f : 0.0f;
         SetParams(m_lowW ? 1.0f / m_lowW : 0, m_lowH ? 1.0f / m_lowH : 0, 0, 0, sign, cfg, showDepth);
         if (soft)
         {
@@ -1383,8 +1393,11 @@ void Renderer::DrawEyes(const Config& cfg, bool showDepth, ID3D11ShaderResourceV
                                                nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                                                soft ? m_alphaUse : nullptr, soft ? m_softSrv[eye].Get() : nullptr,
                                                soft ? m_bgLowSrv.Get() : nullptr };
+        m_secondRtv = gapEye ? m_auxRtv.Get() : nullptr;   // where the gaps are, for the network
         Draw(m_outRtv.Get(), (float)(eye * eyeW), 0, (float)eyeW, (float)eyeH, m_psStereo.Get(), srvs, soft ? 16 : 2);
+        m_secondRtv = nullptr;
         m_paramSoftOn = 0.0f;
+        m_paramAiGap = 0.0f;
     }
     m_eyeScale = 1.0f;
 }
@@ -1628,4 +1641,257 @@ void Renderer::AutoConvStep(const Config& cfg)
     float step = (m_autoTarget - m_autoConv) * (1.0f - std::exp(-dt / 0.5f));
     const float maxStep = 0.25f * dt;
     m_autoConv += std::clamp(step, -maxStep, maxStep);
+}
+
+// ---------------------------------------------------------------------------
+// AI gap fill. PSStereo pre-fills each gap from its background side and marks
+// it (m_aux: x = gap, y = depth); a small trained U-Net (gapnet.hlsl, weights
+// in models\gapnet.bin) then redraws the gaps. It runs only near gaps: each
+// layer has an "activity" map (the gaps grown by how far that layer's output
+// still matters), so the costly full-size layers touch only a strip a few
+// pixels round each gap.
+
+namespace
+{
+    struct GapCb
+    {
+        int outSize[2], sizeA[2], sizeB[2];
+        int slicesA, slicesB, stride, dil, upA, firstLayer, wOff, bOff, actScale, eyeX, eyeW, radius, axis, padG;
+    };
+    static_assert(sizeof(GapCb) == 80, "GapCb must match gapnet.hlsl");
+    constexpr int kGapRadius[7] = { 19, 15, 11, 6, 4, 3, 2 };
+    constexpr int kGapLayerMap[14] = { 0, 0, 0, 0, 0, 1, 1, 2, 3, 4, 5, 5, 6, 6 };
+    constexpr int kGapOc4[15] = { 3, 4, 4, 6, 6, 6, 8, 8, 8, 6, 6, 4, 4, 3, 1 };
+}
+
+bool Renderer::LoadGapNet(const std::wstring& shaderFile, const std::wstring& weightsFile)
+{
+    m_gapReady = false;
+    auto compile = [&](const char* entry, const char* target, ComPtr<ID3DBlob>& blob) -> bool {
+        ComPtr<ID3DBlob> err;
+        if (FAILED(D3DCompileFromFile(shaderFile.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, entry, target,
+                                      D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob.GetAddressOf(), err.GetAddressOf())))
+        {
+            Log("AI gap fill: shader %s didn't compile: %s", entry,
+                err ? std::string((const char*)err->GetBufferPointer(), err->GetBufferSize()).c_str() : "gapnet.hlsl not found");
+            return false;
+        }
+        return true;
+    };
+    ComPtr<ID3DBlob> act, dil, c3, c4, c6, c8, out;
+    if (!compile("CSActivity", "cs_5_0", act) || !compile("CSDilate", "cs_5_0", dil) || !compile("CSConv3", "cs_5_0", c3) ||
+        !compile("CSConv4", "cs_5_0", c4) || !compile("CSConv6", "cs_5_0", c6) || !compile("CSConv8", "cs_5_0", c8) ||
+        !compile("PSGapOut", "ps_5_0", out))
+        return false;
+    auto cs = [&](ComPtr<ID3DBlob>& b, ComPtr<ID3D11ComputeShader>& s) {
+        return SUCCEEDED(m_dev->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, s.ReleaseAndGetAddressOf()));
+    };
+    if (!cs(act, m_csGapAct) || !cs(dil, m_csGapDilate) || !cs(c3, m_csGapConv[3]) || !cs(c4, m_csGapConv[4]) ||
+        !cs(c6, m_csGapConv[6]) || !cs(c8, m_csGapConv[8]) ||
+        FAILED(m_dev->CreatePixelShader(out->GetBufferPointer(), out->GetBufferSize(), nullptr, m_psGapOut.ReleaseAndGetAddressOf())))
+    {
+        Log("AI gap fill: creating its shaders failed");
+        return false;
+    }
+
+    // Weights: "SFGN", version, layer count, per layer 8 ints, float4 count, the float4s.
+    FILE* f = _wfopen(weightsFile.c_str(), L"rb");
+    if (!f) { Log("AI gap fill: %s not found", Narrow(weightsFile).c_str()); return false; }
+    char magic[4] = {};
+    int version = 0, count = 0, n4 = 0;
+    bool ok = fread(magic, 1, 4, f) == 4 && memcmp(magic, "SFGN", 4) == 0 &&
+              fread(&version, 4, 1, f) == 1 && version == 1 && fread(&count, 4, 1, f) == 1 && count == 15;
+    std::vector<GapLayer> layers(ok ? count : 0);
+    for (int k = 0; ok && k < count; ++k)
+        ok = fread(&layers[k], sizeof(GapLayer), 1, f) == 1 && layers[k].oc4 == kGapOc4[k];
+    ok = ok && fread(&n4, 4, 1, f) == 1 && n4 > 0 && n4 < (1 << 22);
+    std::vector<float> w(ok ? (size_t)n4 * 4 : 0);
+    ok = ok && fread(w.data(), 16, n4, f) == (size_t)n4;
+    fclose(f);
+    for (const auto& L : layers) ok = ok && L.wOff >= 0 && L.bOff >= 0 && L.bOff + L.oc4 <= n4;
+    if (!ok) { Log("AI gap fill: %s isn't a gap-fill model this version can use", Narrow(weightsFile).c_str()); return false; }
+
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth = (UINT)(n4 * 16);
+    bd.Usage = D3D11_USAGE_IMMUTABLE;
+    bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    bd.StructureByteStride = 16;
+    D3D11_SUBRESOURCE_DATA init{ w.data(), 0, 0 };
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = DXGI_FORMAT_UNKNOWN;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+    sd.Buffer.NumElements = (UINT)n4;
+    D3D11_BUFFER_DESC cbd{};
+    cbd.ByteWidth = sizeof(GapCb);
+    cbd.Usage = D3D11_USAGE_DYNAMIC;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(m_dev->CreateBuffer(&bd, &init, m_gapWts.ReleaseAndGetAddressOf())) ||
+        FAILED(m_dev->CreateShaderResourceView(m_gapWts.Get(), &sd, m_gapWtsSrv.ReleaseAndGetAddressOf())) ||
+        FAILED(m_dev->CreateBuffer(&cbd, nullptr, m_gapCb.ReleaseAndGetAddressOf())))
+    {
+        Log("AI gap fill: couldn't load its weights onto the graphics card");
+        return false;
+    }
+    m_gapLayers = layers;
+    m_gapReady = true;
+    Log("AI gap fill ready (%d layers, %d weights)", count, n4 * 4);
+    return true;
+}
+
+void Renderer::ReleaseGapNet()
+{
+    m_aux.Reset(); m_auxRtv.Reset(); m_auxSrv.Reset(); m_outCopy.Reset(); m_outCopySrv.Reset();
+    GapArray* arrays[] = { &m_gE0, &m_gD0, &m_gT1, &m_gE1, &m_gT2, &m_gU2, &m_gE2, &m_gT3, &m_gU3 };
+    for (GapArray* a : arrays) *a = GapArray{};
+    m_gActRaw = GapMap{}; m_gActTmp = GapMap{};
+    for (auto& a : m_gAct) a = GapMap{};
+    m_gapEyeW = m_gapEyeH = 0;
+}
+
+bool Renderer::EnsureGapNet(UINT eyeW, UINT eyeH)
+{
+    if (!m_gapReady) return false;
+    if (m_aux && m_gapEyeW == eyeW && m_gapEyeH == eyeH) return true;
+    ReleaseGapNet();
+    auto array = [&](GapArray& a, int w, int h, int slices) -> bool {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width = w; d.Height = h; d.MipLevels = 1; d.ArraySize = slices;
+        d.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT;
+        d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        D3D11_SHADER_RESOURCE_VIEW_DESC s{};
+        s.Format = d.Format; s.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        s.Texture2DArray.MipLevels = 1; s.Texture2DArray.ArraySize = slices;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC u{};
+        u.Format = d.Format; u.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY; u.Texture2DArray.ArraySize = slices;
+        a.w = w; a.h = h; a.slices = slices;
+        return SUCCEEDED(m_dev->CreateTexture2D(&d, nullptr, a.tex.GetAddressOf())) &&
+               SUCCEEDED(m_dev->CreateShaderResourceView(a.tex.Get(), &s, a.srv.GetAddressOf())) &&
+               SUCCEEDED(m_dev->CreateUnorderedAccessView(a.tex.Get(), &u, a.uav.GetAddressOf()));
+    };
+    auto map = [&](GapMap& m, int w, int h) -> bool {
+        return SUCCEEDED(MakeTexture(m_dev.Get(), w, h, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
+                                     D3D11_USAGE_DEFAULT, 0, 0, m.tex.GetAddressOf())) &&
+               SUCCEEDED(MakeSrv(m_dev.Get(), m.tex.Get(), DXGI_FORMAT_R8_UNORM, m.srv.GetAddressOf())) &&
+               SUCCEEDED(m_dev->CreateUnorderedAccessView(m.tex.Get(), nullptr, m.uav.GetAddressOf()));
+    };
+    const int w0 = (int)eyeW, h0 = (int)eyeH, w1 = (w0 + 1) / 2, h1 = (h0 + 1) / 2, w2 = (w1 + 1) / 2, h2 = (h1 + 1) / 2,
+              w3 = (w2 + 1) / 2, h3 = (h2 + 1) / 2, wa = (w0 + 7) / 8, ha = (h0 + 7) / 8;
+    D3D11_TEXTURE2D_DESC od{};
+    m_out->GetDesc(&od);
+    bool ok =
+        SUCCEEDED(MakeTexture(m_dev.Get(), eyeW * 2, eyeH, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                              D3D11_USAGE_DEFAULT, 0, 0, m_aux.GetAddressOf())) &&
+        SUCCEEDED(m_dev->CreateRenderTargetView(m_aux.Get(), nullptr, m_auxRtv.GetAddressOf())) &&
+        SUCCEEDED(MakeSrv(m_dev.Get(), m_aux.Get(), DXGI_FORMAT_R16G16_FLOAT, m_auxSrv.GetAddressOf())) &&
+        SUCCEEDED(MakeTexture(m_dev.Get(), od.Width, od.Height, od.Format, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, 0,
+                              m_outCopy.GetAddressOf())) &&
+        SUCCEEDED(MakeSrv(m_dev.Get(), m_outCopy.Get(), od.Format, m_outCopySrv.GetAddressOf())) &&
+        array(m_gE0, w0, h0, 3) && array(m_gD0, w0, h0, 3) && array(m_gT1, w1, h1, 4) && array(m_gE1, w1, h1, 4) &&
+        array(m_gT2, w2, h2, 6) && array(m_gU2, w2, h2, 6) && array(m_gE2, w2, h2, 6) && array(m_gT3, w3, h3, 8) && array(m_gU3, w3, h3, 8) &&
+        map(m_gActRaw, wa, ha) && map(m_gActTmp, wa, ha);
+    for (auto& a : m_gAct) ok = ok && map(a, wa, ha);
+    if (!ok)
+    {
+        Log("AI gap fill: not enough graphics memory for it at %ux%u per eye; left off", eyeW, eyeH);
+        ReleaseGapNet();
+        m_gapReady = false;
+        return false;
+    }
+    m_gapEyeW = eyeW; m_gapEyeH = eyeH;
+    Log("AI gap fill: buffers for %ux%u per eye", eyeW, eyeH);
+    return true;
+}
+
+void Renderer::RunGapNet(UINT eyeW, UINT eyeH)
+{
+    if (!m_gapReady || !m_aux || (!m_gapEye[0] && !m_gapEye[1])) return;
+    ID3D11DeviceContext* c = m_ctx.Get();
+    c->OMSetRenderTargets(0, nullptr, nullptr);
+    ID3D11ShaderResourceView* noSrv[16] = {};
+    c->PSSetShaderResources(0, 16, noSrv);
+    c->CopyResource(m_outCopy.Get(), m_out.Get());
+    ID3D11UnorderedAccessView* noUav[2] = {};
+    auto setCb = [&](const GapCb& g) {
+        D3D11_MAPPED_SUBRESOURCE ms;
+        if (SUCCEEDED(c->Map(m_gapCb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) { memcpy(ms.pData, &g, sizeof(g)); c->Unmap(m_gapCb.Get(), 0); }
+    };
+    // One compute pass: unbind outputs first (a texture can't be read and written at once).
+    auto dispatch = [&](ID3D11ComputeShader* cs, const GapCb& g, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b,
+                        ID3D11ShaderResourceView* act, ID3D11UnorderedAccessView* out0, ID3D11UnorderedAccessView* out1) {
+        setCb(g);
+        c->CSSetUnorderedAccessViews(0, 2, noUav, nullptr);
+        ID3D11ShaderResourceView* srvs[6] = { a, b, m_outCopySrv.Get(), m_auxSrv.Get(), act, m_gapWtsSrv.Get() };
+        c->CSSetShaderResources(0, 6, srvs);
+        ID3D11UnorderedAccessView* uavs[2] = { out0, out1 };
+        c->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+        c->CSSetShader(cs, nullptr, 0);
+        c->CSSetConstantBuffers(0, 1, m_gapCb.GetAddressOf());
+        c->Dispatch((UINT)(g.outSize[0] + 7) / 8, (UINT)(g.outSize[1] + 7) / 8, 1);
+    };
+    const int wa = (int)(eyeW + 7) / 8, ha = (int)(eyeH + 7) / 8;
+    for (int e = 0; e < 2; ++e)
+    {
+        if (!m_gapEye[e]) continue;
+        GapCb g{};
+        g.eyeX = e * (int)eyeW; g.eyeW = (int)eyeW;
+        // Where the gaps are, by 8x8 blocks, then grown for each group of layers.
+        g.outSize[0] = wa; g.outSize[1] = ha; g.sizeB[0] = (int)eyeW; g.sizeB[1] = (int)eyeH;
+        dispatch(m_csGapAct.Get(), g, nullptr, nullptr, nullptr, nullptr, m_gActRaw.uav.Get());
+        for (int k = 0; k < 7; ++k)
+        {
+            g.radius = kGapRadius[k];
+            g.axis = 0; dispatch(m_csGapDilate.Get(), g, nullptr, nullptr, m_gActRaw.srv.Get(), nullptr, m_gActTmp.uav.Get());
+            g.axis = 1; dispatch(m_csGapDilate.Get(), g, nullptr, nullptr, m_gActTmp.srv.Get(), nullptr, m_gAct[k].uav.Get());
+        }
+        g.radius = 0; g.axis = 0;
+        c->CSSetShaderResources(0, 6, noSrv);
+        // The 14 convolutions: (input A, skip B, output, eye pixels per output pixel).
+        struct Step { GapArray* a; GapArray* b; GapArray* out; int scale; };
+        const Step steps[14] = {
+            { nullptr, nullptr, &m_gE0, 1 }, { &m_gE0, nullptr, &m_gT1, 2 }, { &m_gT1, nullptr, &m_gE1, 2 },
+            { &m_gE1, nullptr, &m_gT2, 4 }, { &m_gT2, nullptr, &m_gU2, 4 }, { &m_gU2, nullptr, &m_gE2, 4 },
+            { &m_gE2, nullptr, &m_gT3, 8 }, { &m_gT3, nullptr, &m_gU3, 8 }, { &m_gU3, nullptr, &m_gT3, 8 },
+            { &m_gT3, &m_gE2, &m_gT2, 4 }, { &m_gT2, nullptr, &m_gU2, 4 },
+            { &m_gU2, &m_gE1, &m_gT1, 2 }, { &m_gT1, nullptr, &m_gE1, 2 },
+            { &m_gE1, &m_gE0, &m_gD0, 1 } };
+        for (int k = 0; k < 14; ++k)
+        {
+            const GapLayer& L = m_gapLayers[k];
+            const Step& s = steps[k];
+            GapCb q = g;
+            q.outSize[0] = s.out->w; q.outSize[1] = s.out->h;
+            if (L.first) { q.sizeA[0] = (int)eyeW; q.sizeA[1] = (int)eyeH; }
+            else { q.sizeA[0] = s.a->w; q.sizeA[1] = s.a->h; q.slicesA = s.a->slices; }
+            q.sizeB[0] = s.out->w; q.sizeB[1] = s.out->h;
+            q.slicesB = s.b ? s.b->slices : 0;
+            q.stride = L.stride; q.dil = L.dil; q.upA = L.up; q.firstLayer = L.first;
+            q.wOff = L.wOff; q.bOff = L.bOff; q.actScale = s.scale;
+            dispatch(m_csGapConv[L.oc4].Get(), q, s.a ? s.a->srv.Get() : nullptr, s.b ? s.b->srv.Get() : nullptr,
+                     m_gAct[kGapLayerMap[k]].srv.Get(), s.out->uav.Get(), nullptr);
+        }
+        c->CSSetUnorderedAccessViews(0, 2, noUav, nullptr);
+        c->CSSetShaderResources(0, 6, noSrv);
+        // The last layer and the result, drawn over this eye.
+        const GapLayer& L = m_gapLayers[14];
+        GapCb o = g;
+        o.outSize[0] = (int)eyeW; o.outSize[1] = (int)eyeH; o.wOff = L.wOff; o.bOff = L.bOff;
+        setCb(o);
+        ID3D11RenderTargetView* rtv = m_outRtv.Get();
+        c->OMSetRenderTargets(1, &rtv, nullptr);
+        D3D11_VIEWPORT vp{ (float)(e * eyeW), 0.0f, (float)eyeW, (float)eyeH, 0.0f, 1.0f };
+        c->RSSetViewports(1, &vp);
+        c->IASetInputLayout(nullptr);
+        c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        c->VSSetShader(m_vs.Get(), nullptr, 0);
+        c->PSSetShader(m_psGapOut.Get(), nullptr, 0);
+        c->PSSetConstantBuffers(0, 1, m_gapCb.GetAddressOf());
+        ID3D11ShaderResourceView* ps[6] = { m_gD0.srv.Get(), nullptr, m_outCopySrv.Get(), m_auxSrv.Get(), nullptr, m_gapWtsSrv.Get() };
+        c->PSSetShaderResources(0, 6, ps);
+        c->Draw(3, 0);
+        c->PSSetShaderResources(0, 16, noSrv);
+        c->OMSetRenderTargets(0, nullptr, nullptr);
+    }
+    c->PSSetConstantBuffers(0, 1, m_cb.GetAddressOf());
 }

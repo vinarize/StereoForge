@@ -23,6 +23,10 @@ public:
     // Creates the Direct3D 11 device. gpuIndex -1: the card with the most memory.
     bool Init(int gpuIndex);
     bool LoadShaders(const std::wstring& file);
+    // AI gap fill: its shaders (gapnet.hlsl beside the main shader) and trained
+    // weights (models\gapnet.bin). False (with the reason in the log) leaves it off.
+    bool LoadGapNet(const std::wstring& shaderFile, const std::wstring& weightsFile);
+    bool GapNetReady() const { return m_gapReady; }
     const std::string& ShaderError() const { return m_shaderError; }
 
     ID3D11Device* Device() const { return m_dev.Get(); }
@@ -223,6 +227,29 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     bool EnsureSoftFull();
     ID3D11RenderTargetView* m_secondRtv = nullptr;   // a second target for the next Draw (memory update)
     LARGE_INTEGER m_lastFeed{};      // when the depth engine was last fed
+
+    // ---- AI gap fill (gapnet.hlsl): a small U-Net that redraws the gaps ----
+    struct GapLayer { int oc4, ic4, wOff, bOff, stride, dil, up, first; };
+    struct GapArray { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11ShaderResourceView> srv; ComPtr<ID3D11UnorderedAccessView> uav; int w = 0, h = 0, slices = 0; };
+    struct GapMap   { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11ShaderResourceView> srv; ComPtr<ID3D11UnorderedAccessView> uav; };
+    bool m_gapReady = false;
+    std::vector<GapLayer> m_gapLayers;
+    ComPtr<ID3D11ComputeShader> m_csGapAct, m_csGapDilate, m_csGapConv[9];   // conv by output groups: [3], [4], [6], [8]
+    ComPtr<ID3D11PixelShader>   m_psGapOut;
+    ComPtr<ID3D11Buffer> m_gapCb, m_gapWts;
+    ComPtr<ID3D11ShaderResourceView> m_gapWtsSrv;
+    ComPtr<ID3D11Texture2D> m_aux, m_outCopy;
+    ComPtr<ID3D11RenderTargetView> m_auxRtv;
+    ComPtr<ID3D11ShaderResourceView> m_auxSrv, m_outCopySrv;
+    GapArray m_gE0, m_gD0, m_gT1, m_gE1, m_gT2, m_gU2, m_gE2, m_gT3, m_gU3;
+    GapMap m_gActRaw, m_gActTmp, m_gAct[7];   // where each layer works: the gaps grown by 19, 15, 11, 6, 4, 3, 2 activity texels (8 eye pixels each)
+    UINT m_gapEyeW = 0, m_gapEyeH = 0;
+    float m_paramAiGap = 0.0f;
+    bool m_aiGapOn = false;              // this frame: AI gap fill in use
+    bool m_gapEye[2] = { false, false };   // which eyes this frame's gaps were marked in
+    bool EnsureGapNet(UINT eyeW, UINT eyeH);
+    void ReleaseGapNet();
+    void RunGapNet(UINT eyeW, UINT eyeH);
 
     // the depth map as it came from the model, and the picture it was made from
     ComPtr<ID3D11Texture2D>          m_depthLow, m_guide;
