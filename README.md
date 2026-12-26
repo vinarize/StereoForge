@@ -219,7 +219,7 @@ It won't for games with anti-cheat.
 
 ## Comfort and image quality
 
-- **Automatic pop-out** (tray menu > Picture extras, off by default; AI depth only): finds the main subject
+- **Automatic pop-out** (tray menu > Picture extras, on in game and video mode; AI depth only): finds the main subject
   and keeps it the same small way out of the screen in every shot. Without it, a close-up's face comes out
   about four times as far as a person in a wider shot, which shows more ghosting and is harder on the eyes.
   The screen depth glides (about a second for a big change), ignores small wobbles and jumps only at scene
@@ -246,9 +246,9 @@ It won't for games with anti-cheat.
   judge it while moving the sliders.
 - **Modes** (tray menu, `mode`): which extras are on.
   - **Game mode**: fastest. Close-up depth, soft hair edges and real-world depth off; steadier edges and
-    motion compensation on; the depth model at most 30 times a second (motion compensation keeps depth on
+    motion compensation and automatic pop-out on; the depth model at most 30 times a second (motion compensation keeps depth on
     moving things in between).
-  - **Video mode**: best picture. All of those on, and the depth model as often as it can.
+  - **Video mode**: best picture. All of those on (automatic pop-out too), and the depth model as often as it can.
   - **Auto mode** (default): video mode for browsers and video players (Chrome, Edge, Firefox, Opera, Brave,
     Vivaldi, VLC, MPC-HC/BE, mpv, PotPlayer, Kodi and others), game mode for everything else, chosen each
     time 3D starts.

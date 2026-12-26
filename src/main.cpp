@@ -1948,8 +1948,11 @@ namespace
             }
             else if (id == ID_AUTO_CONV)
             {
+                const Config old = g.cfg;
                 g.cfg.autoConvergence = !g.cfg.autoConvergence;
+                g.cfg.mode = 0;   // set by hand: custom
                 SaveSettings();
+                SettingsChanged(old);
                 Log("Automatic pop-out %s", g.cfg.autoConvergence ? "on" : "off");
                 Notify(g.cfg.autoConvergence
                     ? (g.gameDepth.Live() ? L"Automatic pop-out on. (Not used with the game's own depth, which is already true to scale.)"
@@ -3071,7 +3074,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v56d starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v56e starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

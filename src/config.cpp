@@ -582,5 +582,6 @@ void Config::ApplyMode(bool video)
     softEdges   = video;
     steadyEdges = true;
     motionComp  = true;
+    autoConvergence = true;   // close-ups come out no further than wide shots, in both
     depthMaxRate = video ? 0 : 30;
 }
