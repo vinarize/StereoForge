@@ -793,7 +793,11 @@ float4 StereoMain(VSOut i, out float4 aux)
             if (tBg < 0.0 && bg) tBg = t;
             if (tBg < 0.0) tPrev = t;
         }
-        if (aiGap > 0.0 && side > 0.0 && gapPx >= 3.0 && f > 0.02 && f < 0.98 && stretchK > 1.2 && tBg > 0.0)
+        // With soft hair edges on, the matte also says what's part of a person:
+        // thin strands of hair (which the depth model gives in-between depth)
+        // keep their own colour instead of being redrawn as background.
+        bool personPx = softOn > 0.0 && alphaTex.SampleLevel(linClamp, suv, 0) > 0.4;
+        if (aiGap > 0.0 && side > 0.0 && gapPx >= 3.0 && f > 0.02 && f < 0.98 && stretchK > 1.2 && tBg > 0.0 && !personPx)
         {
             float lo = tPrev, hi = tBg;
             [unroll] for (int b3 = 0; b3 < 4; b3++)
