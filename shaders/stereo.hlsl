@@ -615,7 +615,7 @@ float2 PSSoftDepth(VSOut i) : SV_Target
 {
     float n = depthTex.SampleLevel(pointClamp, i.uv, 0);
     float a = alphaTex.SampleLevel(linClamp, i.uv, 0);
-    if (softOn <= 0.0 || a <= 0.02 || a >= 0.98) return float2(n, -1.0);
+    if (softOn <= 0.0 || a <= 0.02 || a >= 0.95) return float2(n, -1.0);
     float dw, dh;
     depthTex.GetDimensions(dw, dh);
     float px = 1.0 / dw;
@@ -657,7 +657,12 @@ float2 PSSoftDepth(VSOut i) : SV_Target
     // takes the person's depth. On the other side the background part is
     // swapped, so faint wisps can move with the person.
     float lo = swapSide ? 0.02 : 0.15;
-    float w = saturate((a - lo) / (0.52 - lo)) * softOn;
+    // Nearly solid (from 88%) is the person's own surface, not a rim: it keeps
+    // its depth. Pulled all the way to the person's depth up to 98%, a strap or
+    // anything else the matte counts as person but the depth model puts at its
+    // own depth (a bikini strap behind the neck) jumped wherever the matte read
+    // 96% and stayed where it read 98%: in the shifted eye it tore into steps.
+    float w = saturate((a - lo) / (0.52 - lo)) * (1.0 - smoothstep(0.88, 0.95, a)) * softOn;
     return float2(n + w * (nN - n), swapSide ? nF : -1.0);
 }
 
