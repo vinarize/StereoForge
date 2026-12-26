@@ -537,9 +537,10 @@ float SameSurfaceFill(float2 uv, float n, float a, float2 px)
 // A loose strand of hair: thin (background within 12 pixels on both sides,
 // across or up-down) and never solid in the matte (nothing above 0.9 within 3
 // pixels, unlike a finger, whose middle is solid). The matte only half-catches
-// such strands, in patches, so pulling them toward the person's depth moved
-// some pieces and not others: in the shifted eye the strand broke into offset
-// dashes. They're kept at the background's depth instead: whole, where they are.
+// such strands, in patches, so pulling them toward the person's depth (or
+// pushing them to the background's) moved some pieces and not others: in the
+// shifted eye the strand broke into offset dashes. The depth model (with the
+// close-up pass) draws them whole, so they keep its depth, untouched.
 // nF: the background's depth beside it.
 bool ThinStrand(float2 uv, float2 px, out float nF)
 {
@@ -577,7 +578,7 @@ float PSThinFill(VSOut i) : SV_Target
     depthTex.GetDimensions(dw, dh);
     float2 px = 1.0 / float2(dw, dh);
     float nStrand;
-    if (ThinStrand(i.uv, px, nStrand)) return lerp(n, min(n, nStrand), softOn);
+    if (ThinStrand(i.uv, px, nStrand)) return n;   // a loose strand keeps the depth model's own depth
     if (a <= 0.5) return n;
     // background within 12 pixels on each side?
     bool l = false, r = false, u = false, d = false;
@@ -619,7 +620,7 @@ float2 PSSoftDepth(VSOut i) : SV_Target
     depthTex.GetDimensions(dw, dh);
     float px = 1.0 / dw;
     float nStrand;
-    if (ThinStrand(i.uv, 1.0 / float2(dw, dh), nStrand)) return float2(n, -1.0);   // a loose strand stays at the background's depth (PSThinFill)
+    if (ThinStrand(i.uv, 1.0 / float2(dw, dh), nStrand)) return float2(n, -1.0);   // a loose strand keeps the depth model's depth (see ThinStrand)
     float aL = alphaTex.SampleLevel(linClamp, i.uv - float2(2.0 * px, 0.0), 0);
     float aR = alphaTex.SampleLevel(linClamp, i.uv + float2(2.0 * px, 0.0), 0);
     float farDir = aR > aL ? -1.0 : 1.0;                 // toward the background
