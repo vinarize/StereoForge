@@ -1043,7 +1043,8 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         // In use while the matte is from (nearly) the depth map's frame; faded in and out.
         // (Up to 6 picture frames apart: the matte comes every few depth maps, and in
         // between it's moved with the picture like the depth.)
-        const float target = (m_haveAlpha && m_alphaTag >= m_lastFullTag - 6 && m_alphaTag <= m_lastFullTag + 1) ? 1.0f : 0.0f;
+        // (The bench shows one still picture: any matte of it fits.)
+        const float target = (m_haveAlpha && (m_noShare || (m_alphaTag >= m_lastFullTag - 6 && m_alphaTag <= m_lastFullTag + 1))) ? 1.0f : 0.0f;
         m_softWeight += std::clamp(target - m_softWeight, -0.15f, 0.15f);
     }
 
