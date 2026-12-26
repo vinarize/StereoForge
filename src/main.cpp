@@ -78,7 +78,7 @@ namespace
         ID_PROF_EXP_FIRST = 1300,   // + index into g.profMenu
         ID_PROF_IMPORT = 1299,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
-        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_REAL_DEPTH, ID_CROP_PASS, ID_STEADY, ID_SOFT_EDGES, ID_MODE_GAME, ID_MODE_VIDEO, ID_MODE_AUTO, ID_MODE_CUSTOM, ID_COLLECT, ID_TRAINING_FOLDER, ID_AUTO_CONV,
+        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_REAL_DEPTH, ID_CROP_PASS, ID_STEADY, ID_SOFT_EDGES, ID_MODE_GAME, ID_MODE_VIDEO, ID_MODE_AUTO, ID_MODE_CUSTOM, ID_COLLECT, ID_TRAINING_FOLDER, ID_AUTO_CONV, ID_DONATE,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -1770,6 +1770,7 @@ namespace
         AppendMenuW(toolsM, MF_STRING, ID_LOG, L"Open log");
         AppendMenuW(m, MF_POPUP, (UINT_PTR)toolsM, L"Tools");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, ID_DONATE, L"Donate (PayPal)...");
         AppendMenuW(m, MF_STRING, ID_QUIT, L"Quit StereoForge\tCtrl+Alt+Q");
 
         POINT pt;
@@ -1797,6 +1798,7 @@ namespace
         case ID_SWAP:        g.cfg.swapEyes = !g.cfg.swapEyes; SaveSettings(); break;
         case ID_SETTINGS:    ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g.cfgPath + L"\"").c_str(), nullptr, SW_SHOWNORMAL); break;
         case ID_RELOAD:      ReloadSettings(); break;
+        case ID_DONATE:      ShellExecuteW(nullptr, L"open", L"https://paypal.me/vinarize", nullptr, nullptr, SW_SHOWNORMAL); break;
         case ID_SLIDERS:     ShowSliders(); break;
         case ID_STATS:       ToggleStats(); break;
         case ID_SAVE_FRAME:  SaveFrameNow(); break;
@@ -3074,7 +3076,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v56e starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v56f starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

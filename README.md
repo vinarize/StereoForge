@@ -427,6 +427,11 @@ The source is in `src\` and `shaders\` (the shaders are compiled when StereoForg
 run `build.bat`, or use `CMakeLists.txt`. The release exe is built with MinGW-w64 using `build_mingw.sh`.
 The ReShade add-ons' source and build script are in `reshade\`.
 
+## Supporting StereoForge
+
+StereoForge is free. If you'd like to support it, tray menu > **Donate (PayPal)...** opens
+[paypal.me/vinarize](https://paypal.me/vinarize) in your browser.
+
 ## Licence
 
 StereoForge is under the MIT licence (see `LICENSE`).
