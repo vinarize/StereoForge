@@ -725,7 +725,13 @@ float4 StereoMain(VSOut i, out float4 aux)
             {
                 float3 bgNew = aub < 0.05 ? Fetch(ub, foot) : bgTex.SampleLevel(linClamp, ub, 0).rgb;
                 float3 bgOld = bgTex.SampleLevel(linClamp, suv, 0).rgb;
-                col = max(col + (1.0 - a) * (bgNew - bgOld) * softOn * (1.0 - smoothstep(0.3, 0.5, aub)), 0.0);
+                // The hair's own colour (the pixel without its estimated background),
+                // kept to real colours: against a busy or bright background the
+                // blurred estimate can be well off, and the plain difference went
+                // below black (black slivers) or overshot (a light rim) round the hair.
+                float3 hair = saturate((col - (1.0 - a) * bgOld) / max(a, 0.15));
+                float3 swapped = lerp(bgNew, hair, a);
+                col = lerp(col, swapped, softOn * (1.0 - smoothstep(0.3, 0.5, aub)));
             }
         }
     }
