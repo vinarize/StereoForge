@@ -836,7 +836,15 @@ float4 StereoMain(VSOut i, out float4 aux)
         // thin strands of hair (which the depth model gives in-between depth)
         // keep their own colour instead of being redrawn as background.
         bool personPx = softOn > 0.0 && alphaTex.SampleLevel(linClamp, suv, 0) > 0.4;
-        if (aiGap > 0.0 && side > 0.0 && gapPx >= 3.0 && f > 0.02 && f < 0.98 && stretchK > 1.2 && tBg > 0.0 && !personPx)
+        // Only gaps beside a real stretch of background (12+ pixels of it beyond
+        // the gap): a hole inside something small (a cable's loop, between strands,
+        // a pole and its bracket) is a gap squeezed between near pieces, which the
+        // network smudges with their colour; stretching suits those.
+        float pxOut = foot.x;
+        bool wideBg = tBg > 0.0 &&
+                      depthTex.SampleLevel(linClamp, suv + float2(dir * (tBg + 6.0 * pxOut), 0.0), 0) <= thr &&
+                      depthTex.SampleLevel(linClamp, suv + float2(dir * (tBg + 12.0 * pxOut), 0.0), 0) <= thr;
+        if (aiGap > 0.0 && side > 0.0 && gapPx >= 3.0 && f > 0.02 && f < 0.98 && stretchK > 1.2 && wideBg && !personPx)
         {
             float lo = tPrev, hi = tBg;
             [unroll] for (int b3 = 0; b3 < 4; b3++)

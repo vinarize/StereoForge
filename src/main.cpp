@@ -740,6 +740,10 @@ namespace
         // Depth Anything V2 Large, with sharp edges. Made for one size each.
         { L"zipdepth",   L"zipdepth_672x384.onnx",           L"ZipDepth (fast, sharp edges)",  DepthNorm::Unit,     DepthOutput::Disparity, 0, 672, 384 },
         { L"zipdepthhd", L"zipdepth_1024x576.onnx",          L"ZipDepth HD",                   DepthNorm::Unit,     DepthOutput::Disparity, 0, 1024, 576 },
+        // ZipDepth HD fine-tuned on frames from your own games and videos, with
+        // Depth Anything V2 (run at high resolution) as the teacher: keeps thin
+        // things (strands of hair, poles) whole. Same speed. Made locally, not downloaded.
+        { L"zipdepthsharp", L"zipdepth_sharp_1024x576.onnx", L"ZipDepth HD Sharp (fine detail)", DepthNorm::Unit,   DepthOutput::Disparity, 0, 1024, 576 },
     };
     const size_t kV2Small = 5;   // the fallback
 
@@ -799,7 +803,8 @@ namespace
         if (!src)
         {
             Notify(std::wstring(mi.label) + L" isn't downloaded. " +
-                   (wcsncmp(mi.key, L"zipdepth", 8) == 0 ? L"It comes in the release zip's models folder."
+                   (wcscmp(mi.key, L"zipdepthsharp") == 0 ? L"It's trained from your own collected frames (Tools > Collect training frames)." :
+                    wcsncmp(mi.key, L"zipdepth", 8) == 0 ? L"It comes in the release zip's models folder."
                                                          : L"Run export_models.bat (needs Python) to make it."), true);
             return;
         }
