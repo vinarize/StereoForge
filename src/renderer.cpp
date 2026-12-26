@@ -1753,8 +1753,24 @@ void Renderer::ReleaseGapNet()
 bool Renderer::EnsureGapNet(UINT eyeW, UINT eyeH)
 {
     if (!m_gapReady) return false;
-    if (m_aux && m_gapEyeW == eyeW && m_gapEyeH == eyeH) return true;
+    // Buffers by capacity (sizes rounded up to 32), so a window whose size
+    // wobbles by a pixel doesn't remake them; only the copy of the 3D picture
+    // has to match it exactly.
+    const UINT capW = (eyeW + 31) & ~31u, capH = (eyeH + 31) & ~31u;
+    if (m_aux && m_gapEyeW == capW && m_gapEyeH == capH)
+    {
+        D3D11_TEXTURE2D_DESC od{}, cd{};
+        m_out->GetDesc(&od);
+        if (m_outCopy) m_outCopy->GetDesc(&cd);
+        if (m_outCopy && od.Width == cd.Width && od.Height == cd.Height && od.Format == cd.Format) return true;
+        m_outCopy.Reset(); m_outCopySrv.Reset();
+        if (SUCCEEDED(MakeTexture(m_dev.Get(), od.Width, od.Height, od.Format, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, 0,
+                                  m_outCopy.GetAddressOf())) &&
+            SUCCEEDED(MakeSrv(m_dev.Get(), m_outCopy.Get(), od.Format, m_outCopySrv.GetAddressOf())))
+            return true;
+    }
     ReleaseGapNet();
+    eyeW = capW; eyeH = capH;
     auto array = [&](GapArray& a, int w, int h, int slices) -> bool {
         D3D11_TEXTURE2D_DESC d{};
         d.Width = w; d.Height = h; d.MipLevels = 1; d.ArraySize = slices;
@@ -1800,7 +1816,7 @@ bool Renderer::EnsureGapNet(UINT eyeW, UINT eyeH)
         return false;
     }
     m_gapEyeW = eyeW; m_gapEyeH = eyeH;
-    Log("AI gap fill: buffers for %ux%u per eye", eyeW, eyeH);
+    Log("AI gap fill: buffers for up to %ux%u per eye", eyeW, eyeH);
     return true;
 }
 
@@ -1847,6 +1863,10 @@ void Renderer::RunGapNet(UINT eyeW, UINT eyeH)
         }
         g.radius = 0; g.axis = 0;
         c->CSSetShaderResources(0, 6, noSrv);
+        // Each level's size for this frame (the buffers may be a little bigger).
+        int lw[4] = { (int)eyeW }, lh[4] = { (int)eyeH };
+        for (int k = 1; k < 4; ++k) { lw[k] = (lw[k - 1] + 1) / 2; lh[k] = (lh[k - 1] + 1) / 2; }
+        auto level = [](int scale) { return scale == 1 ? 0 : scale == 2 ? 1 : scale == 4 ? 2 : 3; };
         // The 14 convolutions: (input A, skip B, output, eye pixels per output pixel).
         struct Step { GapArray* a; GapArray* b; GapArray* out; int scale; };
         const Step steps[14] = {
@@ -1861,10 +1881,15 @@ void Renderer::RunGapNet(UINT eyeW, UINT eyeH)
             const GapLayer& L = m_gapLayers[k];
             const Step& s = steps[k];
             GapCb q = g;
-            q.outSize[0] = s.out->w; q.outSize[1] = s.out->h;
+            const int lo = level(s.scale);
+            q.outSize[0] = lw[lo]; q.outSize[1] = lh[lo];
             if (L.first) { q.sizeA[0] = (int)eyeW; q.sizeA[1] = (int)eyeH; }
-            else { q.sizeA[0] = s.a->w; q.sizeA[1] = s.a->h; q.slicesA = s.a->slices; }
-            q.sizeB[0] = s.out->w; q.sizeB[1] = s.out->h;
+            else
+            {
+                const int la = level(L.up ? s.scale * 2 : s.scale / L.stride);
+                q.sizeA[0] = lw[la]; q.sizeA[1] = lh[la]; q.slicesA = s.a->slices;
+            }
+            q.sizeB[0] = lw[lo]; q.sizeB[1] = lh[lo];
             q.slicesB = s.b ? s.b->slices : 0;
             q.stride = L.stride; q.dil = L.dil; q.upA = L.up; q.firstLayer = L.first;
             q.wOff = L.wOff; q.bOff = L.bOff; q.actScale = s.scale;

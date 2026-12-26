@@ -769,20 +769,34 @@ float4 StereoMain(VSOut i, out float4 aux)
         // AI gap fill: the whole gap (wherever the search landed on the wall
         // between the object and the background) takes the background just
         // beyond it, repeated, and is marked for the network, which redraws it.
-        // Only pixels really stretched across the gap (the source barely moves
-        // from one pixel to the next): an object's own soft rim (hair, a
-        // cheek's edge) also has in-between depth but moves a pixel per pixel,
-        // and must keep its own colour.
-        if (aiGap > 0.0 && side > 0.0 && gapPx >= 3.0 && f > 0.02 && f < 0.98 && advance < 0.45)
+        // Only pixels really stretched across the gap: where the shift grows
+        // faster than the position (the depth's slope at the source, worked out
+        // per pixel). An object's own soft rim (hair, a cheek's edge) also has
+        // in-between depth but isn't stretched, and keeps its own colour.
+        float stretchK = s * abs(nR1 - nL1) / (3.0 * px);
+        // The background just beyond the gap: the first spot, walking out from
+        // the edge, at the far side's depth. A gap squeezed between two near
+        // things (between someone's back and their raised arm) may have none
+        // within reach: then it isn't redrawn (the network would paste the arm).
+        float thr = nFar + 0.25 * range;
+        float tPrev = 0.0, tBg = -1.0;
+        [unroll] for (int b2 = 1; b2 <= 8; b2++)
         {
-            float lo = 0.0, hi = reach;
-            [unroll] for (int b2 = 0; b2 < 7; b2++)   // where the background starts beyond the edge
+            float t = b2 * 0.125 * reach;
+            bool bg = depthTex.SampleLevel(linClamp, suv + float2(dir * t, 0.0), 0) <= thr;
+            if (tBg < 0.0 && bg) tBg = t;
+            if (tBg < 0.0) tPrev = t;
+        }
+        if (aiGap > 0.0 && side > 0.0 && gapPx >= 3.0 && f > 0.02 && f < 0.98 && stretchK > 1.2 && tBg > 0.0)
+        {
+            float lo = tPrev, hi = tBg;
+            [unroll] for (int b3 = 0; b3 < 4; b3++)
             {
                 float mid = 0.5 * (lo + hi);
-                if (depthTex.SampleLevel(linClamp, suv + float2(dir * mid, 0.0), 0) <= nFar + 0.25 * range) hi = mid;
+                if (depthTex.SampleLevel(linClamp, suv + float2(dir * mid, 0.0), 0) <= thr) hi = mid;
                 else lo = mid;
             }
-            float2 p = suv + float2(dir * (hi + px), 0.0);
+            float2 p = suv + float2(dir * min(hi + px, tBg), 0.0);
             col = Fetch(p, foot);
             cpos = p;
             filled = 1.0;
