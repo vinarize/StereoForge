@@ -769,7 +769,11 @@ float4 StereoMain(VSOut i, out float4 aux)
         // AI gap fill: the whole gap (wherever the search landed on the wall
         // between the object and the background) takes the background just
         // beyond it, repeated, and is marked for the network, which redraws it.
-        if (aiGap > 0.0 && side > 0.0 && gapPx >= 3.0 && f > 0.04 && f < 0.92)
+        // Only pixels really stretched across the gap (the source barely moves
+        // from one pixel to the next): an object's own soft rim (hair, a
+        // cheek's edge) also has in-between depth but moves a pixel per pixel,
+        // and must keep its own colour.
+        if (aiGap > 0.0 && side > 0.0 && gapPx >= 3.0 && f > 0.02 && f < 0.98 && advance < 0.45)
         {
             float lo = 0.0, hi = reach;
             [unroll] for (int b2 = 0; b2 < 7; b2++)   // where the background starts beyond the edge
