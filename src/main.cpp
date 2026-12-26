@@ -1288,9 +1288,9 @@ namespace
             name = L"Quality";
             break;
         case kBalanced:
-            // ZipDepth HD, the default model: sharp edges, cheap (in the release zip).
+            // ZipDepth HD, the default model: sharp edges, cheap enough to run on every frame (in the release zip).
             g.cfg.depthModel = have(L"zipdepthhd") ? L"zipdepthhd" : have(L"v3") ? L"v3" : L"v2base";
-            g.cfg.v3Size = 364; g.cfg.depthMaxRate = 30; g.cfg.renderScale = 1.0f; g.cfg.steps = 32;
+            g.cfg.v3Size = 364; g.cfg.depthMaxRate = 0; g.cfg.renderScale = 1.0f; g.cfg.steps = 32;   // depth every frame
             name = L"Balanced";
             break;
         default:
@@ -3071,7 +3071,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v56c starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v56d starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

@@ -49,10 +49,10 @@ choose **More info > Run anyway**. It isn't signed because it's a personal build
 2. Turn off other 3D converters: Oku3D, the Odyssey 3D Hub's conversion, and ReShade/SuperDepth3D.
 3. Built-in output (the default): nothing to start. Close Stereo Loom if it's open.
    For the Stereo Loom output instead: start Stereo Loom and set **Stereo 3D Input** to **Katanga**.
-4. Start **Phantom Blade Zero** in **borderless / windowed fullscreen**, not exclusive fullscreen.
+4. Start your game (or video player) in **borderless / windowed fullscreen**, not exclusive fullscreen.
 5. Run **`StereoForge.exe`**. It appears in the tray, by the clock.
-   3D starts by itself when it sees a window with "Phantom Blade" in its title.
-   For any other game, click on the game and press **Ctrl+Alt+3**. If several windows could be the
+   Click on the game and press **Ctrl+Alt+3** to start 3D. To have 3D start by itself for a game,
+   set `window_title` in the settings to part of its window title or its program name. If several windows could be the
    game (a launcher, a crash reporter), the tray menu's **Start 3D on...** lets you choose.
 
 The first run takes a minute or so to prepare the depth model. Until it's ready, the picture stays 2D.
@@ -188,7 +188,8 @@ They're kept at the end of the settings file as `[game: program.exe]` sections, 
 - Tray menu > **Quality / speed preset**: Quality, Balanced or Performance set the model, depth
   size, depth update rate, eye resolution and search steps in one go (for this game only, if it
   has its own settings). Quality uses Depth Anything 3 (best shape, most GPU), Balanced uses
-  ZipDepth HD (the default model) and Performance uses plain ZipDepth, the fastest.
+  ZipDepth HD (the default model) with the depth updated every frame, and Performance uses plain
+  ZipDepth, the fastest, at up to 30 depth updates a second.
 - **Ctrl+Alt+I** opens a small stats window: frame rate, depth updates and model time, StereoForge's
   time per frame, the weave rate, and what's in use. With a second monitor it opens there, because
   flat text on the Odyssey's 3D lens is hard to read.
