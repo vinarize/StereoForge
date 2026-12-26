@@ -569,6 +569,48 @@ bool ThinStrand(float2 uv, float2 px, out float nF)
     return aMax < 0.9 && nF < 1.0;
 }
 
+// The depth model's blur at a person's outline: thin parts (fingertips, a
+// finger pointing sideways) of someone outside the close-up pass come out at
+// an in-between depth, partway to the background, and in the shifted eye they
+// stayed behind, broken off the hand. A pixel the matte counts as person, with
+// the person clearly nearer close by (within 12 px) in the same colour, and
+// farther depth or background close by in a clearly different colour, is part
+// of the nearer surface: it takes that depth. Colour decides, so background
+// the matte overlaps keeps its depth, and so does a surface whose colour isn't
+// the near one's (a torso behind an arm of another colour).
+bool EdgeSnap(float2 uv, float n, float2 px, out float nNear)
+{
+    nNear = n;
+    // Quick check first: any farther depth or background within 12 px?
+    bool any_ = false;
+    [unroll] for (int q = 0; q < 4; q++)
+    {
+        float2 o = (q == 0 ? float2(12, 0) : q == 1 ? float2(-12, 0) : q == 2 ? float2(0, 12) : float2(0, -12)) * px;
+        any_ = any_ || depthTex.SampleLevel(pointClamp, uv + o, 0) < n - 0.08 || alphaTex.SampleLevel(linClamp, uv + o, 0) < 0.1;
+    }
+    if (!any_) return false;
+    float3 c0 = pow(max(srcColor.SampleLevel(linClamp, uv, 0).rgb, 0.0), 1.0 / 2.2);
+    float best = -1.0, farD = 9.0;
+    float3 cN = 0.0, cF = 0.0;
+    bool far_ = false;
+    [unroll] for (int j = 0; j < 8; j++)
+    {
+        float ang = j * 0.785398;
+        float2 dir = float2(cos(ang), sin(ang)) * px;
+        [unroll] for (int k = 1; k <= 4; k++)
+        {
+            float2 p = uv + dir * (k * 3.0);
+            float ds = depthTex.SampleLevel(pointClamp, p, 0);
+            float as = alphaTex.SampleLevel(linClamp, p, 0);
+            float3 cs = pow(max(srcColor.SampleLevel(linClamp, p, 0).rgb, 0.0), 1.0 / 2.2);
+            if (as > 0.9 && ds > n + 0.2 && ds > best && length(cs - c0) < 0.12) { best = ds; cN = cs; }
+            if ((as < 0.1 || ds < n - 0.08) && ds < farD) { farD = ds; cF = cs; far_ = true; }
+        }
+    }
+    if (best < 0.0 || !far_ || length(c0 - cN) >= 0.5 * length(c0 - cF)) return false;
+    nNear = best;
+    return true;
+}
 float PSThinFill(VSOut i) : SV_Target
 {
     float n = depthTex.SampleLevel(pointClamp, i.uv, 0);
@@ -580,6 +622,8 @@ float PSThinFill(VSOut i) : SV_Target
     float nStrand;
     if (ThinStrand(i.uv, px, nStrand)) return n;   // a loose strand keeps the depth model's own depth
     if (a <= 0.5) return n;
+    float nNear;
+    if (EdgeSnap(i.uv, n, px, nNear)) return n + saturate((a - 0.5) / 0.3) * softOn * (nNear - n);
     // background within 12 pixels on each side?
     bool l = false, r = false, u = false, d = false;
     [unroll] for (int k = 1; k <= 4; k++)
