@@ -1757,18 +1757,7 @@ bool Renderer::EnsureGapNet(UINT eyeW, UINT eyeH)
     // wobbles by a pixel doesn't remake them; only the copy of the 3D picture
     // has to match it exactly.
     const UINT capW = (eyeW + 31) & ~31u, capH = (eyeH + 31) & ~31u;
-    if (m_aux && m_gapEyeW == capW && m_gapEyeH == capH)
-    {
-        D3D11_TEXTURE2D_DESC od{}, cd{};
-        m_out->GetDesc(&od);
-        if (m_outCopy) m_outCopy->GetDesc(&cd);
-        if (m_outCopy && od.Width == cd.Width && od.Height == cd.Height && od.Format == cd.Format) return true;
-        m_outCopy.Reset(); m_outCopySrv.Reset();
-        if (SUCCEEDED(MakeTexture(m_dev.Get(), od.Width, od.Height, od.Format, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, 0,
-                                  m_outCopy.GetAddressOf())) &&
-            SUCCEEDED(MakeSrv(m_dev.Get(), m_outCopy.Get(), od.Format, m_outCopySrv.GetAddressOf())))
-            return true;
-    }
+    if (m_gE0.tex && m_gapEyeW == capW && m_gapEyeH == capH && EnsureGapTargets()) return true;
     ReleaseGapNet();
     eyeW = capW; eyeH = capH;
     auto array = [&](GapArray& a, int w, int h, int slices) -> bool {
@@ -1794,16 +1783,8 @@ bool Renderer::EnsureGapNet(UINT eyeW, UINT eyeH)
     };
     const int w0 = (int)eyeW, h0 = (int)eyeH, w1 = (w0 + 1) / 2, h1 = (h0 + 1) / 2, w2 = (w1 + 1) / 2, h2 = (h1 + 1) / 2,
               w3 = (w2 + 1) / 2, h3 = (h2 + 1) / 2, wa = (w0 + 7) / 8, ha = (h0 + 7) / 8;
-    D3D11_TEXTURE2D_DESC od{};
-    m_out->GetDesc(&od);
     bool ok =
-        SUCCEEDED(MakeTexture(m_dev.Get(), eyeW * 2, eyeH, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
-                              D3D11_USAGE_DEFAULT, 0, 0, m_aux.GetAddressOf())) &&
-        SUCCEEDED(m_dev->CreateRenderTargetView(m_aux.Get(), nullptr, m_auxRtv.GetAddressOf())) &&
-        SUCCEEDED(MakeSrv(m_dev.Get(), m_aux.Get(), DXGI_FORMAT_R16G16_FLOAT, m_auxSrv.GetAddressOf())) &&
-        SUCCEEDED(MakeTexture(m_dev.Get(), od.Width, od.Height, od.Format, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, 0,
-                              m_outCopy.GetAddressOf())) &&
-        SUCCEEDED(MakeSrv(m_dev.Get(), m_outCopy.Get(), od.Format, m_outCopySrv.GetAddressOf())) &&
+        EnsureGapTargets() &&
         array(m_gE0, w0, h0, 3) && array(m_gD0, w0, h0, 3) && array(m_gT1, w1, h1, 4) && array(m_gE1, w1, h1, 4) &&
         array(m_gT2, w2, h2, 6) && array(m_gU2, w2, h2, 6) && array(m_gE2, w2, h2, 6) && array(m_gT3, w3, h3, 8) && array(m_gU3, w3, h3, 8) &&
         map(m_gActRaw, wa, ha) && map(m_gActTmp, wa, ha);
@@ -1919,4 +1900,26 @@ void Renderer::RunGapNet(UINT eyeW, UINT eyeH)
         c->OMSetRenderTargets(0, nullptr, nullptr);
     }
     c->PSSetConstantBuffers(0, 1, m_cb.GetAddressOf());
+}
+
+// The gap marks (drawn as a second target beside the 3D picture, so exactly
+// its size: Direct3D draws nothing if two targets differ) and the copy of the
+// 3D picture the network reads. Remade whenever the 3D picture is.
+bool Renderer::EnsureGapTargets()
+{
+    D3D11_TEXTURE2D_DESC od{}, ad{}, cd{};
+    m_out->GetDesc(&od);
+    if (m_aux) m_aux->GetDesc(&ad);
+    if (m_outCopy) m_outCopy->GetDesc(&cd);
+    if (m_aux && m_outCopy && ad.Width == od.Width && ad.Height == od.Height &&
+        cd.Width == od.Width && cd.Height == od.Height && cd.Format == od.Format)
+        return true;
+    m_aux.Reset(); m_auxRtv.Reset(); m_auxSrv.Reset(); m_outCopy.Reset(); m_outCopySrv.Reset();
+    return SUCCEEDED(MakeTexture(m_dev.Get(), od.Width, od.Height, DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                                 D3D11_USAGE_DEFAULT, 0, 0, m_aux.GetAddressOf())) &&
+           SUCCEEDED(m_dev->CreateRenderTargetView(m_aux.Get(), nullptr, m_auxRtv.GetAddressOf())) &&
+           SUCCEEDED(MakeSrv(m_dev.Get(), m_aux.Get(), DXGI_FORMAT_R16G16_FLOAT, m_auxSrv.GetAddressOf())) &&
+           SUCCEEDED(MakeTexture(m_dev.Get(), od.Width, od.Height, od.Format, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, 0,
+                                 m_outCopy.GetAddressOf())) &&
+           SUCCEEDED(MakeSrv(m_dev.Get(), m_outCopy.Get(), od.Format, m_outCopySrv.GetAddressOf()));
 }

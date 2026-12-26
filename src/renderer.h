@@ -248,6 +248,7 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     bool m_aiGapOn = false;              // this frame: AI gap fill in use
     bool m_gapEye[2] = { false, false };   // which eyes this frame's gaps were marked in
     bool EnsureGapNet(UINT eyeW, UINT eyeH);
+    bool EnsureGapTargets();
     void ReleaseGapNet();
     void RunGapNet(UINT eyeW, UINT eyeH);
 
