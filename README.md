@@ -339,7 +339,7 @@ It won't for games with anti-cheat.
   motion: if it's the same thing and its depth only changed a little, it follows the new depth slowly;
   real changes (movement, a bigger depth change, a scene cut) go straight through. In tests it calmed
   70 to 80% of typical edge shimmer without making moving edges lag, even where the motion was missed.
-- **Edge smooth** (`edge_smooth`, 1.5 by default, 0 to 4): the depth model has only a few hundred rows, so
+- **Edge smooth** (`edge_smooth`, 0.5 by default, 0 to 4): the depth model has only a few hundred rows, so
   outlines wobble slightly from row to row, which the shifted eye shows as jagged, scalloped edges (long
   hair is where you'd notice). This smooths the depth up and down a little, never sideways.
 - **Edge grow** (`edge_grow`, 1.4 by default, 0 to 4): AI depth's edges sit a few pixels inside the picture's,
