@@ -610,7 +610,14 @@ float2 PSSoftDepth(VSOut i) : SV_Target
         if (alphaTex.SampleLevel(linClamp, pf, 0) < 0.1) nF = min(nF, depthTex.SampleLevel(pointClamp, pf, 0));
     }
     if (nN <= n || nN - nF < 0.15 || nF >= 1.0) return float2(n, -1.0);
-    float w = saturate((a - 0.02) / 0.5) * softOn;
+    // On the side where this eye uncovers background, nothing swaps a rim pixel's
+    // background part back, so a faint matte tail over the background (thin
+    // poles beside hair, the matte's soft fringe) would be pulled toward the
+    // person's depth and bend with them. There only clearer hair (from 15%)
+    // takes the person's depth. On the other side the background part is
+    // swapped, so faint wisps can move with the person.
+    float lo = swapSide ? 0.02 : 0.15;
+    float w = saturate((a - lo) / (0.52 - lo)) * softOn;
     return float2(n + w * (nN - n), swapSide ? nF : -1.0);
 }
 
