@@ -150,6 +150,7 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"collect_frames") collectFrames = ToBool(val);
     else if (key == L"collect_every") collectEvery = ToFloat(val, collectEvery);
     else if (key == L"soft_edges") softEdges = ToBool(val);
+    else if (key == L"auto_convergence") autoConvergence = ToBool(val);
     else if (key == L"soft_every") softEvery = (int)ToFloat(val, (float)softEvery);
     else if (key == L"crop_size") cropSize = ToFloat(val, cropSize);
     else if (key == L"crop_every") cropEvery = (int)ToFloat(val, (float)cropEvery);
@@ -214,6 +215,7 @@ std::wstring Config::Get(const std::wstring& key) const
     if (key == L"real_depth")   return realDepth ? L"true" : L"false";
     if (key == L"crop_pass")    return cropPass ? L"true" : L"false";
     if (key == L"soft_edges")   return softEdges ? L"true" : L"false";
+    if (key == L"auto_convergence") return autoConvergence ? L"true" : L"false";
     if (key == L"roundness")    return f(roundness, L"%.2f");
     return {};
 }
@@ -225,7 +227,7 @@ const std::vector<std::wstring>& Config::ProfileKeys()
         L"edge_sigma", L"steps", L"depth_max_rate", L"render_scale", L"swap_eyes", L"sbs", L"game_depth",
         L"keyboard_hook", L"game_depth_scale", L"game_depth_smoothing", L"gun_pop", L"gun_range",
         L"near_range", L"flat_top", L"flat_bottom", L"flat_rects", L"dominant_eye", L"edge_fade", L"hud_depth",
-        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"edge_smooth", L"motion_comp", L"real_depth", L"roundness", L"crop_pass", L"steady_edges", L"soft_edges", L"mode" };
+        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"edge_smooth", L"motion_comp", L"real_depth", L"roundness", L"crop_pass", L"steady_edges", L"soft_edges", L"auto_convergence", L"mode" };
     return keys;
 }
 
@@ -527,6 +529,10 @@ bool Config::Save(const std::wstring& path) const
         "# through it in the shifted eye. People only. soft_every: on every Nth depth map. Costs GPU time.\n"
         "soft_edges = %s\n"
         "soft_every = %d\n"
+        "# Automatic pop-out (AI depth): finds the main subject and keeps it the same small way out of\n"
+        "# the screen in every shot, so close-ups don't fly out much further than wide shots. It glides\n"
+        "# slowly and only jumps at scene cuts. The pop-out slider (convergence) then sets how far the subject comes out.\n"
+        "auto_convergence = %s\n"
         "# Minutes with 3D off before the depth model is unloaded to free graphics memory (0 = never).\n"
         "idle_unload_minutes = %d\n"
         "\n"
@@ -537,7 +543,7 @@ bool Config::Save(const std::wstring& path) const
         nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, Narrow(srPath).c_str(), b(showStats),
         dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeGrow, edgeSmooth, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs", b(motionComp), b(steadyEdges), mode == 1 ? "game" : mode == 2 ? "video" : mode == 3 ? "auto" : "custom", b(collectFrames), collectEvery,
         b(realDepth), Narrow(realDepthModel).c_str(), roundness, ipdMm, screenWidthMm, realDepthEvery,
-        b(cropPass), cropSize, cropEvery, b(softEdges), softEvery,
+        b(cropPass), cropSize, cropEvery, b(softEdges), softEvery, b(autoConvergence),
         idleUnloadMinutes, gpuIndex);
 
     if (!extraLines.empty())

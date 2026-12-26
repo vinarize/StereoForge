@@ -4,6 +4,7 @@
 #pragma once
 class MetricCalibrator;
 #include <vector>
+#include <functional>
 #include <cstdint>
 #include "crop.h"
 #include "gputimer.h"
@@ -54,6 +55,14 @@ public:
     // depth) to CPU-readable copies now; TakeTrainingCopy hands them out on a
     // later frame, once the copy is done, so nothing waits for the GPU.
     void QueueTrainingCopy();
+    // Called between the frame's stages (and in its long CPU loops): lets the
+    // owner weave the last finished picture when a screen refresh comes due, so
+    // making a new frame never makes the eye-tracked weave miss a refresh.
+    void SetYield(std::function<void()> f) { m_yield = std::move(f); }
+    // Automatic pop-out: the screen depth in use (or the slider's when it's off).
+    float Convergence(const Config& cfg) const;
+    bool AutoConvActive() const { return m_autoConv >= 0.0f; }
+    float AutoSubject() const { return m_autoSubject; }
     bool TakeTrainingCopy(std::vector<BYTE>& bgra, UINT& w, UINT& h, std::vector<uint16_t>& depth, UINT& dw, UINT& dh, bool& gameDepth);
     // Draws a side-by-side test pattern (no game needed): squares behind, at
     // and in front of the screen, and an L / R mark for each eye.
@@ -237,4 +246,13 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     class MetricCalibrator* m_metric = nullptr;
     std::vector<float> m_remap;
     float m_realGain = 0.0f;
+    std::function<void()> m_yield;
+    bool m_outFresh = false;   // the 3D picture was just remade (new size): nothing to weave until this frame's eyes are drawn
+    void YieldToWeave() { if (m_yield && !m_outFresh) m_yield(); }
+    // Automatic pop-out: the screen depth gliding toward the target the depth maps give.
+    float m_autoConv = -1.0f, m_autoTarget = -1.0f, m_autoRaw = -1.0f, m_autoSubject = 0.0f;
+    bool m_autoSnap = false;
+    long long m_autoLastQpc = 0;
+    void AutoConvFromDepth(const DepthResult& r, const Config& cfg);
+    void AutoConvStep(const Config& cfg);
 };

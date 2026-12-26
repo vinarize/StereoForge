@@ -349,6 +349,7 @@ void Renderer::SubmitMatte(const uint8_t* data, size_t pitch, int w, int h, long
         const float fy = sy - y0;
         const uint8_t* r0 = data + (size_t)y0 * pitch;
         const uint8_t* r1 = data + (size_t)y1 * pitch;
+        if ((y & 63) == 63) YieldToWeave();   // a long loop on the CPU: don't hold up the weave
         uint8_t* o = &m_matteIn[(size_t)y * tw * 4];
         for (int x = 0; x < tw; ++x)
         {
@@ -403,6 +404,7 @@ bool Renderer::EnsureMotion(int mw, int mh, int lowW, int lowH)
 bool Renderer::EnsureOutput(UINT eyeW, UINT eyeH)
 {
     if (m_out && eyeW == m_eyeW && eyeH == m_eyeH) return true;
+    m_outFresh = true;
     m_out.Reset(); m_outRtv.Reset(); m_outSrv.Reset(); m_depthFull.Reset(); m_depthFullRtv.Reset(); m_depthFullSrv.Reset();
     m_depthGrow.Reset(); m_depthGrowRtv.Reset(); m_depthGrowSrv.Reset();
     m_depthTmp.Reset(); m_depthTmpRtv.Reset(); m_depthTmpSrv.Reset();
@@ -648,7 +650,7 @@ void Renderer::UploadDepth(const DepthResult& r, const Config& cfg)
     m_lutOn = false;
     if (cfg.realDepth && m_metric && m_metric->Have() && cfg.strength > 0.0f && cfg.outputWidthMm > 0.0f)
     {
-        const float conv = std::clamp(cfg.convergence, 0.02f, 0.98f);
+        const float conv = std::clamp(Convergence(cfg), 0.02f, 0.98f);
         const float rangeMm = 2.0f * cfg.strength * cfg.outputWidthMm;   // both eyes' shift across the whole 0..1 depth range
         // Never more than the slider's own (linear) depth: a steeper curve
         // around the screen depth snaps soft edges (ears, hair) to near or
@@ -701,7 +703,7 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     p.guideTexel[0] = guideTexelX; p.guideTexel[1] = guideTexelY;
     p.eyeSign = eyeSign;
     p.strength = cfg.strength;
-    p.convergence = cfg.convergence;
+    p.convergence = Convergence(cfg);
     p.edgeSigma = cfg.edgeSigma;
     // Search steps: about one per 1.5 pixels of the largest possible shift
     // (the refinement after the hit gets sub-pixel accuracy), up to the setting.
@@ -780,6 +782,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     D3D11_BOX box{ cropX, cropY, 0, cropX + cw, cropY + ch, 1 };
     m_ctx->CopySubresourceRegion(m_src.Get(), 0, 0, 0, 0, frame, 0, &box);
     const long long cur = m_srcNo++;
+    YieldToWeave();
 
     // On the Odyssey's lens each eye only ever sees half of the screen's
     // columns, so with the built-in weave each eye is made half as wide: the
@@ -806,6 +809,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         m_ctx->PSSetShaderResources(0, 3, none);
         ID3D11RenderTargetView* noRtv = nullptr;
         m_ctx->OMSetRenderTargets(1, &noRtv, nullptr);
+        m_outFresh = false;
         m_gt.Mark(m_ctx.Get(), GT_EYES);
         m_gt.End(m_ctx.Get());
         m_ctx->Flush();
@@ -920,6 +924,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     if (depth.Failed() && !m_gameLive) m_haveDepth = false;
 
     m_gt.Mark(m_ctx.Get(), GT_SHRINK);
+    YieldToWeave();
 
     // 2. A new depth map?
     DepthResult r;
@@ -928,6 +933,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
         if (m_metric) m_metric->MainResult(r);
         if (EnsureLow(r.w, r.h, r.gw, r.gh))
         {
+            AutoConvFromDepth(r, cfg);
             UploadDepth(r, cfg);
             m_haveDepth = true;
             if (cropWanted)
@@ -1039,6 +1045,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     }
 
     m_gt.Mark(m_ctx.Get(), GT_DEPTHIN);
+    YieldToWeave();
 
     // 3. Refine the depth to the picture's edges (half the eye's resolution).
     if (m_haveDepth && !m_gameLive)
@@ -1055,6 +1062,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     }
 
     m_gt.Mark(m_ctx.Get(), GT_UPSAMPLE);
+    YieldToWeave();
 
     // 3b. AI depth: grow near edges a couple of pixels sideways. The model's
     // edges sit a pixel or two inside the picture's (and are soft), so an
@@ -1080,6 +1088,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     }
 
     m_gt.Mark(m_ctx.Get(), GT_EDGES);
+    YieldToWeave();
 
     // 3c. The picture's motion since the last frame (for steadier edges): blocks of this picture against the last one, and
     // the camera's overall motion and scene cuts from them.
@@ -1160,9 +1169,12 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     }
 
     m_gt.Mark(m_ctx.Get(), GT_STEADY);
+    YieldToWeave();
+    AutoConvStep(cfg);   // the screen depth for this frame's eyes
 
     // 4. Both eyes, side by side.
     DrawEyes(cfg, showDepth, stereoDepth, eyeW, eyeH);
+    m_outFresh = false;
     m_gt.Mark(m_ctx.Get(), GT_EYES);
     m_gt.End(m_ctx.Get());
 
@@ -1513,4 +1525,107 @@ bool Renderer::DrawTestPattern(UINT eyeW, UINT eyeH, float strength, bool swapEy
     m_ctx->UpdateSubresource(m_out.Get(), 0, nullptr, px.data(), W * 4, 0);
     m_ctx->Flush();
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Automatic pop-out (convergence). The depth maps are 0 (far) .. 1 (near) for
+// each frame, so a close-up's face sits near 1 and, with a fixed screen depth,
+// flies much further out of the screen than a person in a wider shot (more
+// ghosting, more strain). This finds the main subject (centre-weighted, leaning
+// to nearer things: what you look at) and puts the screen where the subject
+// comes out as far as it would in a typical shot at the slider's setting. It
+// glides, ignores small wobbles and jumps only at scene cuts.
+
+float Renderer::Convergence(const Config& cfg) const { return m_autoConv >= 0.0f ? m_autoConv : cfg.convergence; }
+
+void Renderer::AutoConvFromDepth(const DepthResult& r, const Config& cfg)
+{
+    if (!cfg.autoConvergence || m_gameLive || r.w <= 0 || r.h <= 0 || r.depth.size() < (size_t)r.w * r.h)
+    {
+        m_autoConv = m_autoTarget = m_autoRaw = -1.0f;
+        return;
+    }
+    constexpr int GW = 96, GH = 54, BINS = 128;
+    float hist[BINS] = {};
+    float edge[GH * 8];
+    int nEdge = 0;
+    const float* d = r.depth.data();
+    for (int gy = 0; gy < GH; ++gy)
+    {
+        const float v = (gy + 0.5f) / GH;
+        if (v < cfg.flatTop || v > 1.0f - cfg.flatBottom) continue;   // HUD bands: not the scene
+        const int y = std::min(r.h - 1, (int)(v * r.h));
+        for (int gx = 0; gx < GW; ++gx)
+        {
+            const float u = (gx + 0.5f) / GW;
+            const int x = std::min(r.w - 1, (int)(u * r.w));
+            const float z = std::clamp(d[(size_t)y * r.w + x], 0.0f, 1.0f);
+            const float du = (u - 0.5f) / 0.22f, dv = (v - 0.45f) / 0.28f;
+            const float nearW = 0.3f + z;
+            hist[std::min(BINS - 1, (int)(z * BINS))] += std::exp(-0.5f * (du * du + dv * dv)) * nearW * nearW;
+            if ((u < 0.06f || u > 0.94f) && nEdge < GH * 8) edge[nEdge++] = z;
+        }
+    }
+    float total = 0.0f;
+    for (float h : hist) total += h;
+    if (total <= 0.0f) return;
+    float acc = 0.0f, subject = 0.5f;
+    for (int i = 0; i < BINS; ++i)
+    {
+        if (acc + hist[i] >= 0.5f * total)
+        {
+            subject = (i + (0.5f * total - acc) / std::max(hist[i], 1e-6f)) / BINS;
+            break;
+        }
+        acc += hist[i];
+    }
+    // The slider still sets the look: at the default 0.40 a subject at a typical
+    // 0.55 comes out 0.15, and auto keeps every subject out by that much.
+    constexpr float kTypicalSubject = 0.55f;
+    float target = subject + cfg.convergence - kTypicalSubject;
+    // Something big and near cut off by the side of the picture shouldn't pop out
+    // far (it looks wrong against the screen's edge), but never at the cost of
+    // putting the subject more than a little behind the screen.
+    if (nEdge > 8)
+    {
+        const int k = (int)(nEdge * 0.9f);
+        std::nth_element(edge, edge + k, edge + nEdge);
+        const float edgeFloor = std::min(edge[k] - 0.35f, subject + 0.05f);
+        target = std::max(target, edgeFloor);
+    }
+    target = std::clamp(target, 0.15f, 0.85f);
+    m_autoSubject = subject;
+    if (m_autoRaw < 0.0f || r.cut)
+    {
+        m_autoRaw = m_autoTarget = target;
+        m_autoSnap = true;   // a new shot: straight there
+        return;
+    }
+    m_autoRaw += 0.3f * (target - m_autoRaw);                        // calm the measurement
+    if (std::fabs(m_autoRaw - m_autoTarget) > 0.03f) m_autoTarget = m_autoRaw;   // ignore small wobbles
+}
+
+void Renderer::AutoConvStep(const Config& cfg)
+{
+    if (!cfg.autoConvergence || m_gameLive || m_autoTarget < 0.0f)
+    {
+        m_autoConv = -1.0f;
+        if (!cfg.autoConvergence || m_gameLive) m_autoTarget = m_autoRaw = -1.0f;
+        return;
+    }
+    LARGE_INTEGER now, qf;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&qf);
+    const float dt = m_autoLastQpc ? std::clamp((float)(now.QuadPart - m_autoLastQpc) / (float)qf.QuadPart, 0.0f, 0.1f) : 0.0f;
+    m_autoLastQpc = now.QuadPart;
+    if (m_autoConv < 0.0f || m_autoSnap)
+    {
+        m_autoConv = m_autoTarget;
+        m_autoSnap = false;
+        return;
+    }
+    // Eases in and out over about a second; never faster than 0.25 of the depth range a second.
+    float step = (m_autoTarget - m_autoConv) * (1.0f - std::exp(-dt / 0.5f));
+    const float maxStep = 0.25f * dt;
+    m_autoConv += std::clamp(step, -maxStep, maxStep);
 }

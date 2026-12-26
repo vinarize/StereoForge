@@ -78,7 +78,7 @@ namespace
         ID_PROF_EXP_FIRST = 1300,   // + index into g.profMenu
         ID_PROF_IMPORT = 1299,
         ID_DOM_FIRST = 1200,        // + 0 none, 1 left, 2 right
-        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_REAL_DEPTH, ID_CROP_PASS, ID_STEADY, ID_SOFT_EDGES, ID_MODE_GAME, ID_MODE_VIDEO, ID_MODE_AUTO, ID_MODE_CUSTOM, ID_COLLECT, ID_TRAINING_FOLDER,
+        ID_SBS_TAB = 1210, ID_PREVIEW_SHIFTED, ID_MOTION_COMP, ID_GAP_FILL, ID_REAL_DEPTH, ID_CROP_PASS, ID_STEADY, ID_SOFT_EDGES, ID_MODE_GAME, ID_MODE_VIDEO, ID_MODE_AUTO, ID_MODE_CUSTOM, ID_COLLECT, ID_TRAINING_FOLDER, ID_AUTO_CONV,
     };
     // Ready-made boxes to keep flat (tray menu): x, y, width, height.
     struct RectPreset { const wchar_t* name; Config::Rect r; };
@@ -142,6 +142,17 @@ namespace
         bool directFrame = false;       // there is a picture to weave
         unsigned weaves = 0;
         bool vsyncOwed = false;
+        unsigned outSeq = 0;             // counts the finished 3D pictures (which one a weave shows)
+        bool inYield = false;            // weaving from inside the renderer's frame work
+        // Pacing, logged every 10 s: how evenly the weave keeps up with the screen.
+        struct Pacing
+        {
+            long long start = 0, last = 0;   // QPC: the stretch's start, the last weave
+            unsigned woven = 0, duringWork = 0, missed = 0, frames = 0;
+            unsigned held[7] = {};            // game frames shown for 1..5, 6+ weaves ([0] unused)
+            unsigned seq = 0, hold = 0;
+            double refreshMs = 0.0;
+        } pace;
         DWORD lastPresentTick = 0;      // the last time the built-in weave ran (a watchdog against stalls)
         DWORD delayedStart = 0;
         bool wasFront = true;           // the game was in front at the last weave         // tray "start in 5 s": when to take the front window         // took a refresh slot without presenting: present without waiting
@@ -268,7 +279,7 @@ namespace
         wchar_t tip[128];
         if (g.active)
             swprintf_s(tip, L"StereoForge: 3D on, %.0f fps\nDepth %.1f%%, pop-out %.2f",
-                       g.fps, g.cfg.strength * 100.0f, 1.0f - g.cfg.convergence);
+                       g.fps, g.cfg.strength * 100.0f, 1.0f - g.renderer.Convergence(g.cfg));
         else
             swprintf_s(tip, L"StereoForge: waiting\nCtrl+Alt+3 on the game to start");
         g.nid.uFlags = NIF_TIP;
@@ -1626,6 +1637,8 @@ namespace
         }
         AppendMenuW(xM, MF_STRING | (g.cfg.cropPass ? MF_CHECKED : 0), ID_CROP_PASS,
                     L"Sharper close-up depth (runs the depth model again: costs GPU time)");
+        AppendMenuW(xM, MF_STRING | (g.cfg.autoConvergence ? MF_CHECKED : 0), ID_AUTO_CONV,
+                    L"Automatic pop-out (the main subject comes out the same in every shot)");
         AppendMenuW(xM, MF_STRING | (g.cfg.gapFill > 0.0f ? MF_CHECKED : 0), ID_GAP_FILL,
                     L"Fill gaps behind objects (instead of stretching)");
         AppendMenuW(xM, MF_STRING | (g.cfg.motionComp ? MF_CHECKED : 0), ID_MOTION_COMP,
@@ -1932,6 +1945,16 @@ namespace
                      : g.cfg.mode == 3 ? (std::wstring(L"Auto mode: video mode for browsers and video players, game mode for everything else.") +
                                           (g.active ? (g_modeVideo ? L" (Video mode now.)" : L" (Game mode now.)") : L""))
                      : L"Custom: the extras stay as you set them.");
+            }
+            else if (id == ID_AUTO_CONV)
+            {
+                g.cfg.autoConvergence = !g.cfg.autoConvergence;
+                SaveSettings();
+                Log("Automatic pop-out %s", g.cfg.autoConvergence ? "on" : "off");
+                Notify(g.cfg.autoConvergence
+                    ? (g.gameDepth.Live() ? L"Automatic pop-out on. (Not used with the game's own depth, which is already true to scale.)"
+                                          : L"Automatic pop-out on: close-ups no longer fly out further than wide shots. The pop-out slider sets how far the subject comes out.")
+                    : L"Automatic pop-out off: the screen depth is the pop-out slider's.");
             }
             else if (id == ID_SOFT_EDGES)
             {
@@ -2317,7 +2340,75 @@ namespace
 
     // The built-in weave, redone at every screen refresh (not only when the game
     // makes a new frame), so the 3D follows your eyes smoothly, as Stereo Loom does.
-    void PresentDirect()
+    // How fast the game's screen refreshes (Hz), 0 if unknown.
+    double RefreshHz(HWND w)
+    {
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        HMONITOR mon = MonitorFromWindow(w ? w : GetDesktopWindow(), MONITOR_DEFAULTTONEAREST);
+        if (!mon || !GetMonitorInfoW(mon, &mi)) return 0.0;
+        DEVMODEW dm{};
+        dm.dmSize = sizeof(dm);
+        if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) || dm.dmDisplayFrequency <= 1) return 0.0;
+        return (double)dm.dmDisplayFrequency;
+    }
+
+    void PacingWeave(bool duringWork)
+    {
+        LARGE_INTEGER now, qf;
+        QueryPerformanceCounter(&now);
+        QueryPerformanceFrequency(&qf);
+        auto& p = g.pace;
+        if (!p.start) { p.start = now.QuadPart; const double hz = RefreshHz(g.target); p.refreshMs = hz > 0 ? 1000.0 / hz : 0.0; }
+        if (p.last && p.refreshMs > 0)
+        {
+            const double ms = 1000.0 * double(now.QuadPart - p.last) / double(qf.QuadPart);
+            if (ms < 250.0)   // longer: a pause (game not in front), not a miss
+            {
+                const int slots = (int)std::floor(ms / p.refreshMs + 0.5);
+                if (slots > 1) p.missed += (unsigned)(slots - 1);
+            }
+        }
+        p.last = now.QuadPart;
+        ++p.woven;
+        if (duringWork) ++p.duringWork;
+        if (g.outSeq != p.seq)
+        {
+            if (p.seq && p.hold) { ++p.held[std::min(6u, p.hold)]; ++p.frames; }
+            p.seq = g.outSeq;
+            p.hold = 0;
+        }
+        ++p.hold;
+    }
+
+    void PacingLog()
+    {
+        auto& p = g.pace;
+        LARGE_INTEGER now, qf;
+        QueryPerformanceCounter(&now);
+        QueryPerformanceFrequency(&qf);
+        if (p.start && p.woven > 0)
+        {
+            const double secs = double(now.QuadPart - p.start) / double(qf.QuadPart);
+            const double hz = p.refreshMs > 0 ? 1000.0 / p.refreshMs : 0.0;
+            std::string held;
+            const char* names[7] = { "", "1", "2", "3", "4", "5", "6+" };
+            for (int i = 1; i <= 6; ++i)
+                if (p.held[i] && p.frames)
+                {
+                    char t[32];
+                    snprintf(t, sizeof(t), "%s%s x %.0f%%", held.empty() ? "" : ", ", names[i], 100.0 * p.held[i] / p.frames);
+                    held += t;
+                }
+            Log("Pacing (%.0f s, %.0f Hz): %u weaves, %u of them during frame work, %u refreshes missed; %u game frames held for %s weaves",
+                secs, hz, p.woven, p.duringWork, p.missed, p.frames, held.empty() ? "-" : held.c_str());
+        }
+        const unsigned seq = p.seq, hold = p.hold;
+        p = std::remove_reference_t<decltype(p)>{};
+        p.seq = seq; p.hold = hold;
+    }
+
+    void PresentDirect(bool duringWork = false)
     {
         if (!g.active || !g.direct || !g.directFrame) return;
         g.lastPresentTick = GetTickCount();
@@ -2354,12 +2445,17 @@ namespace
             LARGE_INTEGER t0, t1, qf;
             QueryPerformanceFrequency(&qf);
             QueryPerformanceCounter(&t0);
-            g.weaveTimer.Begin(g.renderer.Context());
+            // (Not timed inside the frame's work: its own GPU timer is running then.)
+            if (!duringWork) g.weaveTimer.Begin(g.renderer.Context());
             Step("Leia weave and show (SR present)");
             const bool shown = g.sr.Present(area, g.renderer.Output(), g.renderer.OutputSrv(), g.renderer.EyeWidth() * 2, g.renderer.EyeHeight());
             Step("after the Leia weave");
-            g.weaveTimer.Mark(g.renderer.Context(), 0);
-            g.weaveTimer.End(g.renderer.Context());
+            if (!duringWork)
+            {
+                g.weaveTimer.Mark(g.renderer.Context(), 0);
+                g.weaveTimer.End(g.renderer.Context());
+            }
+            if (shown) PacingWeave(duringWork);
             g.vsyncOwed = !shown;
             QueryPerformanceCounter(&t1);
             g.msShow += 1000.0 * double(t1.QuadPart - t0.QuadPart) / double(qf.QuadPart);
@@ -2373,6 +2469,7 @@ namespace
         else
         {
             g.vsyncOwed = true;
+            g.pace.last = 0;   // a pause, not missed refreshes
             if (g.directShown)
             {
                 wchar_t cls[96] = L"";
@@ -2391,6 +2488,20 @@ namespace
                 g.directShown = false;
             }
         }
+    }
+
+    // From inside the renderer's work on a new frame: if a screen refresh has
+    // come due, weave the last finished picture now rather than after the frame
+    // (which used to miss about one refresh in seven when a frame took 5-6 ms).
+    void WeaveIfDue()
+    {
+        if (g.inYield || !g.active || !g.direct || !g.directFrame || !g.sr.FrameWaitable()) return;
+        if (WaitForSingleObject(g.sr.FrameWaitable(), 0) != WAIT_OBJECT_0) return;
+        const char* step = g_step.load(std::memory_order_relaxed);
+        g.inYield = true;
+        PresentDirect(true);
+        g.inYield = false;
+        Step(step);
     }
 
     // A window covering its whole monitor (fullscreen, exclusive or borderless).
@@ -2501,6 +2612,7 @@ namespace
         if (g.direct)
         {
             g.directFrame = true;   // a new picture: shown at the next screen refresh
+            ++g.outSeq;
             if (!g.sr.FrameWaitable()) PresentDirect();   // first one makes the swap chain
         }
         else if (g.renderer.SharedHandle() != g.published)
@@ -2578,6 +2690,7 @@ namespace
             g.weaves = 0;
             g.frames = 0;
             g.fpsTick = now;
+            if (g.direct && g.statTicks % 10 == 9) PacingLog();
             if (++g.statTicks % 2 == 0)
             {
                 Log("  per frame: StereoForge %.1f ms; weave + show %.1f ms, %.0f times/s", perRender, perShow, weaveRate);
@@ -2683,7 +2796,7 @@ namespace
                     L"Depth:   %ls\n"
                     L"StereoForge per frame: %.1f ms\n"
                     L"Output:  %ls\n"
-                    L"3D: depth %.2f%%, pop-out %.0f%%, close-up %.0f%%\n"
+                    L"3D: depth %.2f%%, pop-out %.0f%%%ls, close-up %.0f%%\n"
                     L"Eyes:    %ls\n"
                     L"Depth follows movement: %ls\n"
 
@@ -2698,7 +2811,8 @@ namespace
                     exe.c_str(), g.profile.empty() ? L" (main settings)" : L" (its own settings)",
                     g.fps, depthLine.c_str(), perRender,
                     outLine,
-                    g.cfg.strength * 100.0f, (1.0f - g.cfg.convergence) * 100.0f, g.cfg.gunPop * 100.0f,
+                    g.cfg.strength * 100.0f, (1.0f - g.renderer.Convergence(g.cfg)) * 100.0f,
+                    g.renderer.AutoConvActive() ? L" (auto)" : g.cfg.autoConvergence ? L" (auto: waiting for depth)" : L"", g.cfg.gunPop * 100.0f,
                     eyesLine,
                     g.renderer.MotionCompActive() ? L"on" : !g.cfg.motionComp ? L"off" : g.gameDepth.Live() ? L"not needed (exact game depth)" : L"waiting for depth",
                     g.cfg.mode == 1 ? L"game" : g.cfg.mode == 2 ? L"video" : g.cfg.mode == 3 ? (g_modeVideo ? L"auto (video now)" : L"auto (game now)") : L"custom",
@@ -2957,7 +3071,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v56b starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v56c starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
@@ -3020,6 +3134,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     UpdateTooltip();
     if (g.cfg.showStats) g.stats.Show(inst, nullptr, [] { g.cfg.showStats = false; SaveSettings(); });
 
+    g.renderer.SetYield([] { WeaveIfDue(); });
     SetTimer(g.hwnd, kBeatTimer, 1000, nullptr);
     StartWatchdog();
     while (g.running)
@@ -3078,13 +3193,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         }
         else if (g.active)
         {
-            Step("frame start");
-            Tick();
-            Beat();
-            // Weave once per screen refresh: when the swap chain says it's ready.
+            // Weave once per screen refresh, when the swap chain says it's ready:
+            // first, as it's the one thing with a deadline (the new frame's work
+            // can weave too, between its stages, if a refresh comes due meanwhile).
             if (g.direct && g.directFrame && g.sr.FrameWaitable() &&
                 (refresh || g.vsyncOwed || WaitForSingleObject(g.sr.FrameWaitable(), 0) == WAIT_OBJECT_0 ||
                  GetTickCount() - g.lastPresentTick > 250))   // never stall: the signal can get lost
+                PresentDirect();
+            Step("frame start");
+            Tick();
+            Beat();
+            // A refresh that came due at the very end of the frame's work.
+            if (g.direct && g.directFrame && g.sr.FrameWaitable() &&
+                (g.vsyncOwed || WaitForSingleObject(g.sr.FrameWaitable(), 0) == WAIT_OBJECT_0))
                 PresentDirect();
         }
         else { Step("looking for a game window"); AutoAttach(); }

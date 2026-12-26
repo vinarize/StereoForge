@@ -218,6 +218,14 @@ It won't for games with anti-cheat.
 
 ## Comfort and image quality
 
+- **Automatic pop-out** (tray menu > Picture extras, off by default; AI depth only): finds the main subject
+  and keeps it the same small way out of the screen in every shot. Without it, a close-up's face comes out
+  about four times as far as a person in a wider shot, which shows more ghosting and is harder on the eyes.
+  The screen depth glides (about a second for a big change), ignores small wobbles and jumps only at scene
+  cuts. The **pop-out slider** then sets how far the subject comes out (at the default, the same as a typical
+  shot without auto). Something big and near cut off by the side of the picture is kept from popping out far,
+  but never by pushing the subject more than a touch behind the screen. The stats window shows "(auto)" next
+  to the pop-out. Not used with the game's own depth, which is already true to scale. (`auto_convergence`)
 - **Dominant eye** (tray menu, **left** by default): your dominant eye stays closest to the original picture (game or
   video) and the other eye takes most of the 3D shift (all of it at `dominance = 1`). Fewer warped edges for the eye you rely on most. (To find it:
   point at something far away with both eyes open, then shut one eye; if your finger stays on it,
@@ -385,6 +393,11 @@ once (tray menu > **Reload settings** does the same by hand). Settings it doesn'
   `StereoForge_freeze.dmp` next to it. Send those along so the freeze can be fixed. If it recovers, the
   log says how long it was stuck.
 - **Tray menu > Open log.** It shows the GPU chosen, frame rate and depth-model time, plus any errors.
+- **Smoothness of the 3D:** with the built-in weave, a `Pacing` line every 10 seconds says how many screen
+  refreshes were woven, how many of those came in the middle of making a new frame, how many refreshes were
+  missed, and how many refreshes each game frame stayed on screen (at 55 fps on a 165 Hz screen, ideally
+  3 each). Since v56c the weave no longer waits for a new frame to be finished: if a refresh comes due
+  while StereoForge is working on a frame, it weaves the last finished picture right then.
 - **Nothing in 3D, and Stereo Loom shows nothing:** check that its input is Katanga and that
   StereoForge's tooltip says "3D on".
 - **Depth looks inside-out:** press Ctrl+Alt+S.
