@@ -578,7 +578,10 @@ bool ThinStrand(float2 uv, float2 px, out float nF)
 // each pixel takes the depth of the side whose colour it is: the depth's edge
 // lands on the picture's edge. Only near the matte's outline (person nearer,
 // background farther, within 12 px), and not where both sides look alike (a
-// floor sloping away keeps its smooth depth).
+// floor sloping away keeps its smooth depth). The far side must be real
+// background (outside the matte): between two parts of people (a raised
+// sleeve and a hand behind it) a hard edge opened a gap that the eye filled
+// with the river beyond: a white patch.
 bool EdgeSnap(float2 uv, float n, float a, float2 px, out float nOut)
 {
     nOut = n;
@@ -603,7 +606,7 @@ bool EdgeSnap(float2 uv, float n, float a, float2 px, out float nOut)
             float ds = depthTex.SampleLevel(pointClamp, p, 0);
             if (ds > n + 0.08 && ds > nb && alphaTex.SampleLevel(linClamp, p, 0) > 0.5)
             { nb = ds; cN = pow(max(srcColor.SampleLevel(linClamp, p, 0).rgb, 0.0), 1.0 / 2.2); }
-            if (ds < n - 0.08 && ds < fb)
+            if (ds < n - 0.08 && ds < fb && alphaTex.SampleLevel(linClamp, p, 0) < 0.1)
             { fb = ds; cF = pow(max(srcColor.SampleLevel(linClamp, p, 0).rgb, 0.0), 1.0 / 2.2); }
         }
     }
