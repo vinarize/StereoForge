@@ -569,30 +569,30 @@ bool ThinStrand(float2 uv, float2 px, out float nF)
     return aMax < 0.9 && nF < 1.0;
 }
 
-// The depth model's blur at a person's outline: thin parts (fingertips, a
-// finger pointing sideways) of someone outside the close-up pass come out at
-// an in-between depth, partway to the background, and in the shifted eye they
-// stayed behind, broken off the hand. A pixel the matte counts as person, with
-// the person clearly nearer close by (within 12 px) in the same colour, and
-// farther depth or background close by in a clearly different colour, is part
-// of the nearer surface: it takes that depth. Colour decides, so background
-// the matte overlaps keeps its depth, and so does a surface whose colour isn't
-// the near one's (a torso behind an arm of another colour).
-bool EdgeSnap(float2 uv, float n, float2 px, out float nNear)
+// The depth model's blur at a person's outline: across the outline the depth
+// fades from the person's to the background's over several pixels, so the
+// person's outermost pixels (a fingertip, the top of a thumb) came out partway
+// back, and in the shifted eye they lagged behind: thumbs went pointed,
+// fingertips broke off. Background pixels inside the fade moved with the
+// person instead. Where the fade sits between two clearly different colours,
+// each pixel takes the depth of the side whose colour it is: the depth's edge
+// lands on the picture's edge. Only near the matte's outline (person nearer,
+// background farther, within 12 px), and not where both sides look alike (a
+// floor sloping away keeps its smooth depth).
+bool EdgeSnap(float2 uv, float n, float a, float2 px, out float nOut)
 {
-    nNear = n;
-    // Quick check first: any farther depth or background within 12 px?
+    nOut = n;
+    // Quick check first: any clearly different depth within 12 px?
     bool any_ = false;
     [unroll] for (int q = 0; q < 4; q++)
     {
         float2 o = (q == 0 ? float2(12, 0) : q == 1 ? float2(-12, 0) : q == 2 ? float2(0, 12) : float2(0, -12)) * px;
-        any_ = any_ || depthTex.SampleLevel(pointClamp, uv + o, 0) < n - 0.08 || alphaTex.SampleLevel(linClamp, uv + o, 0) < 0.1;
+        any_ = any_ || abs(depthTex.SampleLevel(pointClamp, uv + o, 0) - n) > 0.08;
     }
     if (!any_) return false;
     float3 c0 = pow(max(srcColor.SampleLevel(linClamp, uv, 0).rgb, 0.0), 1.0 / 2.2);
-    float best = -1.0, farD = 9.0;
+    float nb = -1.0, fb = 9.0;
     float3 cN = 0.0, cF = 0.0;
-    bool far_ = false;
     [unroll] for (int j = 0; j < 8; j++)
     {
         float ang = j * 0.785398;
@@ -601,29 +601,31 @@ bool EdgeSnap(float2 uv, float n, float2 px, out float nNear)
         {
             float2 p = uv + dir * (k * 3.0);
             float ds = depthTex.SampleLevel(pointClamp, p, 0);
-            float as = alphaTex.SampleLevel(linClamp, p, 0);
-            float3 cs = pow(max(srcColor.SampleLevel(linClamp, p, 0).rgb, 0.0), 1.0 / 2.2);
-            if (as > 0.9 && ds > n + 0.2 && ds > best && length(cs - c0) < 0.12) { best = ds; cN = cs; }
-            if ((as < 0.1 || ds < n - 0.08) && ds < farD) { farD = ds; cF = cs; far_ = true; }
+            if (ds > n + 0.08 && ds > nb && alphaTex.SampleLevel(linClamp, p, 0) > 0.5)
+            { nb = ds; cN = pow(max(srcColor.SampleLevel(linClamp, p, 0).rgb, 0.0), 1.0 / 2.2); }
+            if (ds < n - 0.08 && ds < fb)
+            { fb = ds; cF = pow(max(srcColor.SampleLevel(linClamp, p, 0).rgb, 0.0), 1.0 / 2.2); }
         }
     }
-    if (best < 0.0 || !far_ || length(c0 - cN) >= 0.5 * length(c0 - cF)) return false;
-    nNear = best;
-    return true;
+    if (nb < 0.0 || fb > 8.0 || length(cN - cF) <= 0.15) return false;
+    float dN = length(c0 - cN), dF = length(c0 - cF);
+    if (dN < dF && a > 0.3) { nOut = nb; return true; }
+    if (dF < dN && a < 0.5) { nOut = fb; return true; }
+    return false;
 }
 float PSThinFill(VSOut i) : SV_Target
 {
     float n = depthTex.SampleLevel(pointClamp, i.uv, 0);
     float a = alphaTex.SampleLevel(linClamp, i.uv, 0);
-    if (softOn <= 0.0 || a <= 0.05) return n;
+    if (softOn <= 0.0) return n;
     float dw, dh;
     depthTex.GetDimensions(dw, dh);
     float2 px = 1.0 / float2(dw, dh);
     float nStrand;
-    if (ThinStrand(i.uv, px, nStrand)) return n;   // a loose strand keeps the depth model's own depth
+    if (a > 0.05 && ThinStrand(i.uv, px, nStrand)) return n;   // a loose strand keeps the depth model's own depth
+    float nSnap;
+    if (EdgeSnap(i.uv, n, a, px, nSnap)) return lerp(n, nSnap, softOn);
     if (a <= 0.5) return n;
-    float nNear;
-    if (EdgeSnap(i.uv, n, px, nNear)) return n + saturate((a - 0.5) / 0.3) * softOn * (nNear - n);
     // background within 12 pixels on each side?
     bool l = false, r = false, u = false, d = false;
     [unroll] for (int k = 1; k <= 4; k++)
