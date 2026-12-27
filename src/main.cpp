@@ -2917,7 +2917,7 @@ namespace
         g.dir = ExeDir();
         g.logPath = out + L"\\bench.log";
         LogInit(g.logPath);
-        Log("StereoForge v57h bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
+        Log("StereoForge v57i bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
         if (shaderDir.empty()) shaderDir = g.dir + L"\\shaders";
         g.shaderPath = shaderDir + L"\\stereo.hlsl";
         g.cfgPath = ini.empty() ? g.dir + L"\\StereoForge.ini" : ini;
@@ -3344,7 +3344,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v57h starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v57i starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

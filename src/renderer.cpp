@@ -1126,7 +1126,7 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     if (m_haveDepth && !m_gameLive && cfg.edgeGrow > 0.0f && m_psGrow && m_depthGrowRtv)
     {
         SetParams(0, 0, 0, 0, 0, cfg, showDepth);
-        ID3D11ShaderResourceView* srvs[2] = { nullptr, stereoDepth };
+        ID3D11ShaderResourceView* srvs[2] = { m_srcSrgb.Get(), stereoDepth };   // the picture: colour-aware growth up and down
         Draw(m_depthGrowRtv.Get(), 0, 0, (float)m_fullW, (float)m_fullH, m_psGrow.Get(), srvs, 2);
         stereoDepth = m_depthGrowSrv.Get();
     }

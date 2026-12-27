@@ -327,6 +327,20 @@ float PSSmoothDepthV(VSOut i) : SV_Target
 // object's outermost pixels would count as background and be left behind
 // when it shifts (a thin copy of its outline beyond the gap). Sideways only:
 // that's the direction the eyes shift.
+// Then also up and down, but colour-aware and only for a clear case (a much
+// nearer neighbour and a strong colour difference from the background): a pixel only takes a
+// neighbour's nearer depth if it looks more like that neighbour than like the
+// background on its own other side. A small, far-away person's hair top or
+// shoulder line, which the depth model leaves at the background's depth (it
+// sees a head of 10-15 of its pixels), would otherwise move with the
+// background and stick out sideways from the head, like a horn. Sideways growth
+// stays plain (as it scored best on the bench).
+float3 GrowColour(int2 q, float w, float h)
+{
+    q = clamp(q, int2(0, 0), int2((int)w - 1, (int)h - 1));
+    return srcColor.SampleLevel(linClamp, (float2(q) + 0.5) / float2(w, h), 0).rgb;
+}
+
 float PSGrowDepth(VSOut i) : SV_Target
 {
     float w, h;
@@ -340,6 +354,29 @@ float PSGrowDepth(VSOut i) : SV_Target
         {
             n = max(n, depthTex.Load(int3(min(p.x + k, (int)w - 1), p.y, 0)));
             n = max(n, depthTex.Load(int3(max(p.x - k, 0), p.y, 0)));
+        }
+    }
+    if (r <= 0) return n;
+    float3 cp = GrowColour(p, w, h);
+    const int2 dirs[2] = { int2(0, 1), int2(0, -1) };
+    int rv = min(r + 6, 12);
+    [unroll] for (int d = 0; d < 2; d++)
+    {
+        [unroll] for (int k2 = 2; k2 <= 12; k2 += 2)
+        {
+            if (k2 <= rv)
+            {
+                int2 q = clamp(p + dirs[d] * k2, int2(0, 0), int2((int)w - 1, (int)h - 1));
+                float nq = depthTex.Load(int3(q, 0));
+                if (nq > n + 0.08)
+                {
+                    float3 cq = GrowColour(q, w, h);
+                    float3 cb = GrowColour(p - dirs[d] * 4, w, h);
+                    float dq = dot(abs(cp - cq), float3(1, 1, 1));
+                    float db = dot(abs(cp - cb), float3(1, 1, 1));
+                    if (dq < 0.4 * db && db > 0.25) n = nq;
+                }
+            }
         }
     }
     return n;
