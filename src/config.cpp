@@ -137,6 +137,7 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"dominance")    dominance = ToFloat(val, dominance);
     else if (key == L"gap_fill")     gapFill = ToFloat(val, gapFill);
     else if (key == L"shift_sharpen") shiftSharpen = ToFloat(val, shiftSharpen);
+    else if (key == L"sharpen_luma") sharpenLuma = ToBool(val);
     else if (key == L"edge_grow") edgeGrow = ToFloat(val, edgeGrow);
     else if (key == L"edge_smooth") edgeSmooth = ToFloat(val, edgeSmooth);
     else if (key == L"hud_depth")    hudDepth = ToFloat(val, hudDepth);
@@ -216,6 +217,7 @@ std::wstring Config::Get(const std::wstring& key) const
     if (key == L"real_depth")   return realDepth ? L"true" : L"false";
     if (key == L"crop_pass")    return cropPass ? L"true" : L"false";
     if (key == L"soft_edges")   return softEdges ? L"true" : L"false";
+    if (key == L"sharpen_luma") return sharpenLuma ? L"true" : L"false";
     if (key == L"auto_convergence") return autoConvergence ? L"true" : L"false";
     if (key == L"roundness")    return f(roundness, L"%.2f");
     return {};

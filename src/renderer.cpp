@@ -51,7 +51,8 @@ namespace
         float cropOn;          // close-up depth: weight (0..1), plus 2 with motion compensation
         float cropRect[4];     // close-up depth: x, y, width, height
         float softOn;          // soft hair edges: how much (0..1)
-        float pad3[3];
+        float sharpLuma;       // 1 = sharpen brightness only
+        float pad3[2];
     };
     static_assert(sizeof(Params) == 288, "Params must match the shader's cbuffer");
 
@@ -734,6 +735,7 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     p.sbsTab = cfg.sbsTab ? 1.0f : 0.0f;
     p.gapFill = cfg.gapFill;
     p.sharpen = cfg.shiftSharpen;
+    p.sharpLuma = cfg.sharpenLuma ? 1.0f : 0.0f;
     // In the depth model's pixels: a 518-wide model needs about twice the
     // growth (in output pixels) of a 1024-wide one, its edges being that much coarser.
     p.edgeGrow = m_guideW > 0 ? std::min(8.0f, std::round(cfg.edgeGrow * (float)m_fullW / (float)m_guideW)) : 0.0f;

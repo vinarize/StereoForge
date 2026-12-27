@@ -36,7 +36,8 @@ cbuffer Params : register(b0)
     float  cropOn;       // close-up depth: how much of the sharper crop depth to use (0..1)
     float4 cropRect;     // close-up depth: the crop, x, y, width, height (fractions of the picture)
     float  softOn;       // soft hair edges: how much (0..1; fades in and out)
-    float3 pad3;
+    float  sharpLuma;    // 1 = sharpen brightness only (no colour fringes), 0 = each colour channel
+    float2 pad3;
 };
 
 // Fades the outer edge of each eye's view (the left edge of the left eye's,
@@ -1039,7 +1040,10 @@ float4 StereoMain(VSOut i, out float4 aux)
         // pixel beside a bright edge can't be driven to black (in linear light
         // an unsharp mask overshoots far more on the dark side).
         float3 floorC = 0.5 * min(col, min(min(c1, c2), min(c3, c4)));
-        col = max(col + (col - around) * sharpen * sharpK * 0.8, floorC);
+        // Brightness only: the same lift on all three channels, so the
+        // sharpening can't push one colour past the others at an edge.
+        float3 detail = sharpLuma > 0.5 ? (Luma(col) - Luma(around)).xxx : (col - around);
+        col = max(col + detail * sharpen * sharpK * 0.8, floorC);
     }
     return float4(Deghost(col) * fade, 1.0);
 }
