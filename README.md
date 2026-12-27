@@ -329,6 +329,7 @@ It won't for games with anti-cheat.
   soft, people are close together or the background is busy it pastes in fragments, so stretching (off)
   usually looks more natural. Try it per video.
 - **Sharpen the shifted eye** (`shift_sharpen`, 40% by default): undoes the slight softness of resampling.
+  Brightness only by default (`sharpen_luma = true`), so it never adds colour fringes at edges; set it to `false` to sharpen each colour channel.
   How soft a pixel gets depends on where its colour came from between the game's pixels: right on one,
   not at all; halfway between two, the most. So each pixel is sharpened by exactly that much, in either
   eye: no halos where nothing was blurred, and both eyes equally crisp. (Tested against an ideal resample:
