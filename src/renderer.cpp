@@ -340,7 +340,10 @@ void Renderer::SubmitMatte(const uint8_t* data, size_t pitch, int w, int h, long
     if (m_softCounter++ % every != 0) return;
     if (!m_matteEng || !m_matteEng->Ready() || m_matteEng->Busy() || w <= 0 || h <= 0) return;
     const int tw = 1024;
-    const int th = std::max(32, (int)std::lround((float)tw * h / w / 32.0f) * 32);
+    // The matte model wants the picture's own shape: a depth model with a square
+    // input (Depth Anything 3) gets a squashed copy, so go by the source frame.
+    const float aspect = (m_srcW > 0 && m_srcH > 0) ? (float)m_srcH / (float)m_srcW : (float)h / (float)w;
+    const int th = std::max(32, (int)std::lround((float)tw * aspect / 32.0f) * 32);
     if (w == tw && h == th) { m_matteEng->Submit(data, pitch, w, h, tag); return; }
     m_matteIn.resize((size_t)tw * th * 4);
     for (int y = 0; y < th; ++y)
@@ -1305,6 +1308,21 @@ bool Renderer::SaveFrame(const std::wstring& base, std::string& error, bool save
 
     UINT w = 0, h = 0;
     std::vector<BYTE> px;
+    if (m_depthOnly16)
+    {
+        // Bench (--depth16): just the depth map, 16 bits (0..65535 = 0..1), for training labels.
+        if (!m_depthFull || !m_haveDepth) { error = "no depth yet"; return false; }
+        std::vector<BYTE> raw;
+        if (!readBack(m_depthFull.Get(), DXGI_FORMAT_R16_FLOAT, w, h, raw, 2)) { error = "couldn't read the depth back"; return false; }
+        std::vector<uint16_t> d16((size_t)w * h);
+        for (size_t i = 0; i < d16.size(); ++i)
+        {
+            uint16_t v;
+            memcpy(&v, &raw[i * 2], 2);
+            d16[i] = (uint16_t)std::lround(std::clamp(Half(v), 0.0f, 1.0f) * 65535.0f);
+        }
+        return WritePng(base + L"_depth16.png", w, h, w * 2, (const BYTE*)d16.data(), GUID_WICPixelFormat16bppGray, error);
+    }
     if (!readBack(m_out.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, w, h, px, 4)) { error = "couldn't read the 3D picture back"; return false; }
     for (size_t i = 0; i < px.size(); i += 4) { std::swap(px[i], px[i + 2]); px[i + 3] = 255; }   // RGBA -> BGRA, opaque
     if (!WritePng(base + L"_3d.png", w, h, w * 4, px.data(), GUID_WICPixelFormat32bppBGRA, error)) return false;

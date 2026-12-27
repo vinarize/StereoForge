@@ -217,7 +217,8 @@ every capture) or any PNG/JPEG, and uses the capture's saved depth beside it, so
 comes out the same. Options: `--frames N`, `--mode video|game|keep`, `--set key=value` (any setting,
 any number of times), `--shaders <folder>`, `--ini <file>`, `--cpu` (models on the CPU),
 `--full-eyes`, `--model-depth` (the model's own depth), `--dump` (the in-between steps as
-`_x_*.png`). It never changes your settings file. It also runs under Wine with a software renderer,
+`_x_*.png`), `--depth16` (only the depth map, as a 16-bit `_depth16.png`), `--gap-model <file>`
+(another AI gap fill model from the models folder). It never changes your settings file. It also runs under Wine with a software renderer,
 which is how changes are tested without a graphics card.
 - Tray menu > **Keep HUD boxes flat**: ready-made boxes (crosshair, corners) that stay at the screen
   instead of taking on odd depth. Your own go in `flat_rects`. The depth view shows them in blue.

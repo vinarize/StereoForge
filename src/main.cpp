@@ -2874,6 +2874,7 @@ namespace
     //   --dump          also the in-between steps: <name>_x_*.png
     //   --model-depth   the depth model's own depth even where a saved one is
     //                   beside the picture (<name>_depth.png, used by default)
+    //   --depth16       only the depth map, as a 16-bit <name>_depth16.png (training labels)
     //   --gap-model F   another AI gap fill model from the models folder (a name
     //                   like gapnet_movie.bin, no folders), to compare models
     // Pictures: <name>_src.png (saved with every capture), or any PNG/JPEG; a
@@ -2884,7 +2885,7 @@ namespace
     {
         std::wstring in = argc > 2 ? argv[2] : L"", out = argc > 3 ? argv[3] : L"", shaderDir, ini, mode = L"video", gapModel = L"gapnet.bin";
         int frames = 24;
-        bool cpu = false, useSaved = true, fullEyes = false, dump = false;
+        bool cpu = false, useSaved = true, fullEyes = false, dump = false, depth16 = false;
         std::vector<std::pair<std::wstring, std::wstring>> sets;
         for (int i = 4; i < argc; ++i)
         {
@@ -2895,6 +2896,7 @@ namespace
             else if (a == L"--model-depth") useSaved = false;
             else if (a == L"--full-eyes") fullEyes = true;
             else if (a == L"--dump") dump = true;
+            else if (a == L"--depth16") depth16 = true;
             else if (a == L"--mode" && more) mode = argv[++i];
             else if (a == L"--shaders" && more) shaderDir = argv[++i];
             else if (a == L"--gap-model" && more)
@@ -2917,7 +2919,7 @@ namespace
         g.dir = ExeDir();
         g.logPath = out + L"\\bench.log";
         LogInit(g.logPath);
-        Log("StereoForge v57i bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
+        Log("StereoForge v57k bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
         if (shaderDir.empty()) shaderDir = g.dir + L"\\shaders";
         g.shaderPath = shaderDir + L"\\stereo.hlsl";
         g.cfgPath = ini.empty() ? g.dir + L"\\StereoForge.ini" : ini;
@@ -2935,6 +2937,7 @@ namespace
         if (!g.renderer.Init(g.cfg.gpuIndex)) { Log("Bench: no Direct3D 11"); return 2; }
         g.renderer.SetNoShare(true);
         g.renderer.SetDumpExtras(dump);
+        g.renderer.SetDepthOnly16(depth16);
         if (!g.renderer.LoadShaders(g.shaderPath)) { Log("Bench: shader error: %s", g.renderer.ShaderError().c_str()); return 3; }
         g.renderer.LoadGapNet(shaderDir + L"\\gapnet.hlsl", g.dir + L"\\models\\" + gapModel);
         Log("Bench: AI gap fill model %s", Narrow(gapModel).c_str());
@@ -3344,7 +3347,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v57i starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v57k starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit

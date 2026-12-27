@@ -115,6 +115,7 @@ public:
     void SetNoShare(bool on) { m_noShare = on; }
     // Bench: SaveFrame also writes the in-between steps (<base>_x_*.png).
     void SetDumpExtras(bool on) { m_dumpExtras = on; }
+    void SetDepthOnly16(bool on) { m_depthOnly16 = on; }   // bench: only the depth, as 16-bit (_depth16.png), for training labels
     void SetDepthOverride(std::vector<float> d, UINT w, UINT h) { m_inj = std::move(d); m_injW = w; m_injH = h; }
     // Real-world depth: the metric calibration (null: none).
     void SetMetric(class MetricCalibrator* m) { m_metric = m; }
@@ -137,7 +138,7 @@ public:
     bool MotionCompActive() const { return m_mcActive; }
 private:
     std::vector<float> m_inj;
-    bool m_noShare = false, m_dumpExtras = false;
+    bool m_noShare = false, m_dumpExtras = false, m_depthOnly16 = false;
     UINT m_injW = 0, m_injH = 0;
 private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     bool m_havePrevGame = false;
