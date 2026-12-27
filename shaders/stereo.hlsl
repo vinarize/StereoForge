@@ -205,8 +205,29 @@ float PSUpsample(VSOut i) : SV_Target
             float cw, ch;
             cropDepthTex.GetDimensions(cw, ch);
             float nc = Bilateral(cropDepthTex, cropGuideTex, cuv, 1.0 / float2(cw, ch), c0);
+            // Only the crop's extra detail is taken, not its overall shape: the
+            // zoomed-in run sees less of the scene, judges the big picture
+            // differently (it made a chest cut off by the crop's lower edge
+            // much nearer than the rest of the body, a band with a step at the
+            // crop's border). So the broad shape stays the main map's and the
+            // crop adds what it resolves finer than that: both maps' coarse
+            // versions (over about two main-map texels) are taken out.
+            float2 om = 1.5 * lowTexel;          // in the picture
+            float2 oc = om / cropRect.zw;        // the same distance in the crop
+            float lpC = 0.0, lpM = 0.0;
+            [unroll] for (int ly = -1; ly <= 1; ly++)
+                [unroll] for (int lx = -1; lx <= 1; lx++)
+                {
+                    float lw = (lx == 0 ? 2.0 : 1.0) * (ly == 0 ? 2.0 : 1.0);
+                    lpC += lw * cropDepthTex.SampleLevel(linClamp, cuv + float2(lx, ly) * oc, 0);
+                    lpM += lw * depthTex.SampleLevel(linClamp, i.uv + float2(lx, ly) * om, 0);
+                }
+            lpC /= 16.0; lpM /= 16.0;
+            // Kept between the two maps' own values, so a sharpened edge doesn't
+            // overshoot into a dark rim around a person.
+            float nd = clamp(n + (nc - lpC) - (n - lpM), min(n, nc), max(n, nc));
             float w = cropOn > 1.5 ? cropOn - 2.0 : cropOn;
-            n = lerp(n, nc, saturate(w) * smoothstep(0.0, 0.12, e));
+            n = lerp(n, nd, saturate(w) * smoothstep(0.0, 0.12, e));
         }
     }
     // Close-up pop-out: the nearest things (a gun, a hand, a car's bonnet)

@@ -2874,13 +2874,15 @@ namespace
     //   --dump          also the in-between steps: <name>_x_*.png
     //   --model-depth   the depth model's own depth even where a saved one is
     //                   beside the picture (<name>_depth.png, used by default)
+    //   --gap-model F   another AI gap fill model from the models folder (a name
+    //                   like gapnet_movie.bin, no folders), to compare models
     // Pictures: <name>_src.png (saved with every capture), or any PNG/JPEG; a
     // capture's <name>_3d.png gives its left eye, stretched back to full width.
     // A picture's own settings can go in <name>_set.txt beside it (key = value).
     // Writes <output>\<name>_3d.png and _depth.png, and bench.log.
     int BenchMain(int argc, wchar_t** argv)
     {
-        std::wstring in = argc > 2 ? argv[2] : L"", out = argc > 3 ? argv[3] : L"", shaderDir, ini, mode = L"video";
+        std::wstring in = argc > 2 ? argv[2] : L"", out = argc > 3 ? argv[3] : L"", shaderDir, ini, mode = L"video", gapModel = L"gapnet.bin";
         int frames = 24;
         bool cpu = false, useSaved = true, fullEyes = false, dump = false;
         std::vector<std::pair<std::wstring, std::wstring>> sets;
@@ -2895,6 +2897,12 @@ namespace
             else if (a == L"--dump") dump = true;
             else if (a == L"--mode" && more) mode = argv[++i];
             else if (a == L"--shaders" && more) shaderDir = argv[++i];
+            else if (a == L"--gap-model" && more)
+            {
+                gapModel = argv[++i];
+                if (gapModel.find_first_of(L"\\/:") != std::wstring::npos || gapModel.find(L"..") != std::wstring::npos)
+                    gapModel = L"gapnet.bin";   // a plain name in the models folder only
+            }
             else if (a == L"--ini" && more) ini = argv[++i];
             else if (a == L"--set" && more)
             {
@@ -2909,7 +2917,7 @@ namespace
         g.dir = ExeDir();
         g.logPath = out + L"\\bench.log";
         LogInit(g.logPath);
-        Log("StereoForge v57g bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
+        Log("StereoForge v57h bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
         if (shaderDir.empty()) shaderDir = g.dir + L"\\shaders";
         g.shaderPath = shaderDir + L"\\stereo.hlsl";
         g.cfgPath = ini.empty() ? g.dir + L"\\StereoForge.ini" : ini;
@@ -2928,7 +2936,8 @@ namespace
         g.renderer.SetNoShare(true);
         g.renderer.SetDumpExtras(dump);
         if (!g.renderer.LoadShaders(g.shaderPath)) { Log("Bench: shader error: %s", g.renderer.ShaderError().c_str()); return 3; }
-        g.renderer.LoadGapNet(shaderDir + L"\\gapnet.hlsl", g.dir + L"\\models\\gapnet.bin");
+        g.renderer.LoadGapNet(shaderDir + L"\\gapnet.hlsl", g.dir + L"\\models\\" + gapModel);
+        Log("Bench: AI gap fill model %s", Narrow(gapModel).c_str());
         {
             std::string err;
             if (!DepthEngine::LoadOrt(err)) { Log("Bench: %s", err.c_str()); return 4; }
@@ -3335,7 +3344,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v57g starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v57h starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
