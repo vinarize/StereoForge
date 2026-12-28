@@ -36,6 +36,10 @@ public:
     // `sbs` (both eyes, sbsW x sbsH, left eye first) and presents it.
     bool Present(const RECT& area, ID3D11Texture2D* sbs, ID3D11ShaderResourceView* sbsSrv, UINT sbsW, UINT sbsH);
 
+    // 2D mode: shows the left half of the side-by-side texture over `area` as a
+    // plain picture, with the lens in 2D (full sharpness, no weave).
+    bool Present2D(const RECT& area, ID3D11ShaderResourceView* sbsSrv);
+
     void Hide();       // 3D off: window hidden, lens back to 2D
 
     // Signalled when the swap chain can take the next picture (once per screen
@@ -53,6 +57,10 @@ private:
     bool EnsureWeaver(UINT sbsW, UINT sbsH);
     void DestroyWeaver();
     void SetLens(bool on);
+    bool EnsureBlit();
+    ComPtr<ID3D11VertexShader> m_blitVs;    // 2D mode: the picture straight to the screen
+    ComPtr<ID3D11PixelShader> m_blitPs;
+    ComPtr<ID3D11SamplerState> m_blitSampler;
 
     // runtime entry points
     typedef void* (*NewContextFn)();

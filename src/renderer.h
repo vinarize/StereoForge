@@ -14,6 +14,15 @@ class MetricCalibrator;
 #include <string>
 
 struct Config;
+
+// Something drawn on top of the 3D picture on the screen (the TV menu, the
+// translation caption), for screen captures: premultiplied BGRA.
+struct ScreenOverlay
+{
+    std::vector<BYTE> px;
+    RECT rect{};        // where on the screen
+    float alpha = 1.0f;
+};
 struct DepthResult;
 class DepthEngine;
 
@@ -47,10 +56,25 @@ public:
 
     HANDLE SharedHandle() const { return m_sharedHandle; }   // side-by-side output
     ID3D11Texture2D* Output() const { return m_out.Get(); }
+    // The TV menu and caption drawn into the picture itself (both eyes alike, so at screen depth),
+    // instead of as windows over the 3D output. SetOverlays: what they show and where on the
+    // screen, with the 3D output's place on the screen; none: the picture as it is.
+    // Compose (outside the frame's own work): the picture with them, when either changed.
+    // Shown / ShownSrv: what to weave (the picture with them, or the plain picture).
+    void SetOverlays(const std::vector<ScreenOverlay>& overlays, const RECT& area);
+    void Compose(unsigned long long outSeq);
+    ID3D11Texture2D* Shown() const { return m_ovActive && m_final ? m_final.Get() : m_out.Get(); }
+    ID3D11ShaderResourceView* ShownSrv() const { return m_ovActive && m_final ? m_finalSrv.Get() : m_outSrv.Get(); }
     ID3D11ShaderResourceView* OutputSrv() const { return m_outSrv.Get(); }
     ID3D11DeviceContext* Context() const { return m_ctx.Get(); }
     UINT EyeWidth() const { return m_eyeW; }
     UINT EyeHeight() const { return m_eyeH; }
+    // Live translation: the game's picture from `topFrac` of its height down, as grey levels
+    // (halved if over 2,560 wide). Double-buffered: it hands over the copy asked for last
+    // time and asks for the next, so the graphics card never waits. False until there's one.
+    // mode: 0 brightness, 1 the lowest of R, G, B (white text on a coloured box), 2 the highest (coloured text),
+    // 3 the colour picture itself (BGRA, 4 bytes a pixel).
+    bool ReadSourceGray(float topFrac, std::vector<uint8_t>& gray, UINT& w, UINT& h, int mode = 0);
     bool HasDepth() const { return m_haveDepth; }
 
     void ReleaseFrameResources();
@@ -59,7 +83,10 @@ public:
     // as <base>_depth.png. False (with the reason) if there's nothing to save.
     // Also the picture it was made from, as <base>_src.png (unless saveSource
     // is false), so the bench can make the same frame again exactly.
-    bool SaveFrame(const std::wstring& base, std::string& error, bool saveSource = true);
+    // overlays/area: what sits on top of the 3D picture on the screen, and where the 3D
+    // picture is; with any, _3d.png shows them (as seen) and _3d_clean.png is without.
+    bool SaveFrame(const std::wstring& base, std::string& error, bool saveSource = true,
+                   const std::vector<ScreenOverlay>* overlays = nullptr, RECT area = RECT{});
     // Training frames: copy the game's picture (and, with game depth live, the
     // depth) to CPU-readable copies now; TakeTrainingCopy hands them out on a
     // later frame, once the copy is done, so nothing waits for the GPU.
@@ -237,6 +264,10 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     long long m_alphaTag = -100;
     bool m_haveAlpha = false;
     float m_softWeight = 0.0f, m_paramSoftOn = 0.0f;
+    float m_viewX0 = 0.0f, m_viewW = 0.0f, m_viewH = 0.0f;   // PAL pass: the eye view being filtered
+    ComPtr<ID3D11PixelShader> m_psPal, m_psPicture, m_psCopy2d;
+    ComPtr<ID3D11Texture2D> m_palCopy;
+    ComPtr<ID3D11ShaderResourceView> m_palCopySrv;
     unsigned m_softCounter = 0;
     std::vector<uint8_t> m_matteIn;
     ID3D11ShaderResourceView* m_alphaUse = nullptr;   // this frame's matte (moved with the picture, or as it came)
@@ -269,6 +300,11 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
     bool EnsureGapTargets();
     void ReleaseGapNet();
     void RunGapNet(UINT eyeW, UINT eyeH);
+    void RunPost(const Config& cfg, UINT eyeW, UINT eyeH, ID3D11PixelShader* ps);
+    ComPtr<ID3D11Texture2D> m_ocrStage[2];   // live translation: the picture's lower part, read back
+    UINT m_ocrW = 0, m_ocrH = 0, m_ocrY0 = 0;
+    bool m_ocrPend[2] = {};
+    int m_ocrIdx = 0;
 
     // the depth map as it came from the model, and the picture it was made from
     ComPtr<ID3D11Texture2D>          m_depthLow, m_guide;
@@ -278,6 +314,20 @@ private:   // the eye being drawn: its share of the 3D shift (dominant eye)
 
     // the refined depth map (half the eye's size) and the shared side-by-side picture
     ComPtr<ID3D11Texture2D>          m_depthFull, m_out;
+    // The picture with the TV menu and caption in it.
+    struct Overlay { ComPtr<ID3D11Texture2D> tex; ComPtr<ID3D11ShaderResourceView> srv; UINT w = 0, h = 0; float x = 0, y = 0, sw = 0, sh = 0; };
+    std::vector<Overlay> m_overlays;
+    size_t m_ovCount = 0;
+    bool m_ovActive = false, m_ovDirty = false;
+    unsigned long long m_composedSeq = ~0ull;
+    ComPtr<ID3D11Texture2D> m_final;
+    ComPtr<ID3D11RenderTargetView> m_finalRtv;
+    ComPtr<ID3D11ShaderResourceView> m_finalSrv;
+    ComPtr<ID3D11VertexShader> m_ovVs;
+    ComPtr<ID3D11PixelShader> m_ovPs;
+    ComPtr<ID3D11BlendState> m_ovBlend;
+    ComPtr<ID3D11RasterizerState> m_ovRaster;
+    bool m_ovFailed = false;
     ComPtr<ID3D11RenderTargetView>   m_depthFullRtv, m_outRtv;
     ComPtr<ID3D11ShaderResourceView> m_outSrv;
     ComPtr<ID3D11ShaderResourceView> m_depthFullSrv;

@@ -52,9 +52,32 @@ namespace
         float cropRect[4];     // close-up depth: x, y, width, height
         float softOn;          // soft hair edges: how much (0..1)
         float sharpLuma;       // 1 = sharpen brightness only
-        float pad3[2];
+        float anaAmount;       // analogue filter: how much (0..1)
+        float anaStd;          // 0 NTSC, 1 PAL, 2 SECAM
+        float viewX0;          // analogue pass: this eye view's left edge in the output (pixels)
+        float viewW;           // analogue pass: the eye view's width and height (pixels)
+        float viewH;
+        float anaLines;        // visible lines of the standard (480 or 576)
+        float lumaSig;         // brightness blur, in samples of a 720-wide picture
+        float chromaSig;       // colour blur, the same units
+        float ringing;         // edge ringing (overshoot) of brightness
+        float chromaOff;       // colour sitting to the right, in samples
+        float rfGhost;         // RF: a faint echo to the right
+        float sat;             // colour saturation
+        float scanDepth;       // scanlines: how dark between lines (0 = none)
+        float scanWidth;       // scanlines: beam width (fraction of a line)
+        float picBright;       // TV picture: brightness (black level lift, -0.1..0.1)
+        float picContrast;     // white level gain - 1 (-0.5..0.5)
+        float picColour;       // saturation (0..2, 1 = as it comes)
+        float picTint;         // hue turn (radians)
+        float picSharp;        // sharpness (-1..1)
+        float picGamma;        // mid-tone exponent (1 = as it comes)
+        float picBlack;        // black level boost (0..0.6)
+        float picNr;           // noise reduction (0..3)
+        float tempR, tempG, tempB;   // colour temperature gains
+        float picDemo;         // demo split: 1 = settings on the right half only
     };
-    static_assert(sizeof(Params) == 288, "Params must match the shader's cbuffer");
+    static_assert(sizeof(Params) == 384, "Params must match the shader's cbuffer");
 
     int Round14(float v) { return std::max(14, (int)std::lround(v / 14.0f) * 14); }
 
@@ -198,7 +221,7 @@ bool Renderer::LoadShaders(const std::wstring& file)
         return true;
     };
 
-    ComPtr<ID3DBlob> vs, down, up, stereo, game, sbs, grow, motion, warp, vsmooth, global, steady, mattebg, softd, thinf;
+    ComPtr<ID3DBlob> vs, down, up, stereo, game, sbs, grow, motion, warp, vsmooth, global, steady, mattebg, softd, thinf, pal, pic, c2d;
     if (!compile("VSFull", "vs_5_0", vs) || !compile("PSDownscale", "ps_5_0", down) ||
         !compile("PSUpsample", "ps_5_0", up) || !compile("PSStereo", "ps_5_0", stereo) ||
         !compile("PSGameDepth", "ps_5_0", game) || !compile("PSCopySBS", "ps_5_0", sbs) ||
@@ -207,11 +230,11 @@ bool Renderer::LoadShaders(const std::wstring& file)
         !compile("PSGlobalMotion", "ps_5_0", global) ||
         !compile("PSSteady", "ps_5_0", steady) ||
         !compile("PSMatteBg", "ps_5_0", mattebg) || !compile("PSSoftDepth", "ps_5_0", softd) ||
-        !compile("PSThinFill", "ps_5_0", thinf))
+        !compile("PSThinFill", "ps_5_0", thinf) || !compile("PSAnalog", "ps_5_0", pal) || !compile("PSPicture", "ps_5_0", pic) || !compile("PSCopy2D", "ps_5_0", c2d))
         return false;
 
     ComPtr<ID3D11VertexShader> nvs;
-    ComPtr<ID3D11PixelShader> nd, nu, ns, ng, nc, ngr, nm, nw, nv, ngl, nst, nmb, nsd, ntf;
+    ComPtr<ID3D11PixelShader> nd, nu, ns, ng, nc, ngr, nm, nw, nv, ngl, nst, nmb, nsd, ntf, npal, npic, nc2d;
     if (FAILED(m_dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, nvs.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(down->GetBufferPointer(), down->GetBufferSize(), nullptr, nd.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(up->GetBufferPointer(), up->GetBufferSize(), nullptr, nu.GetAddressOf())) ||
@@ -226,12 +249,15 @@ bool Renderer::LoadShaders(const std::wstring& file)
         FAILED(m_dev->CreatePixelShader(steady->GetBufferPointer(), steady->GetBufferSize(), nullptr, nst.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(mattebg->GetBufferPointer(), mattebg->GetBufferSize(), nullptr, nmb.GetAddressOf())) ||
         FAILED(m_dev->CreatePixelShader(softd->GetBufferPointer(), softd->GetBufferSize(), nullptr, nsd.GetAddressOf())) ||
-        FAILED(m_dev->CreatePixelShader(thinf->GetBufferPointer(), thinf->GetBufferSize(), nullptr, ntf.GetAddressOf())))
+        FAILED(m_dev->CreatePixelShader(thinf->GetBufferPointer(), thinf->GetBufferSize(), nullptr, ntf.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(pal->GetBufferPointer(), pal->GetBufferSize(), nullptr, npal.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(pic->GetBufferPointer(), pic->GetBufferSize(), nullptr, npic.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(c2d->GetBufferPointer(), c2d->GetBufferSize(), nullptr, nc2d.GetAddressOf())))
     {
         m_shaderError = "creating shaders failed";
         return false;
     }
-    m_vs = nvs; m_psDown = nd; m_psUp = nu; m_psStereo = ns; m_psGame = ng; m_psCopySbs = nc; m_psGrow = ngr; m_psMotion = nm; m_psWarp = nw; m_psSmoothV = nv; m_psGlobal = ngl; m_psSteady = nst; m_psMatteBg = nmb; m_psSoftDepth = nsd; m_psThinFill = ntf;
+    m_vs = nvs; m_psDown = nd; m_psUp = nu; m_psStereo = ns; m_psGame = ng; m_psCopySbs = nc; m_psGrow = ngr; m_psMotion = nm; m_psWarp = nw; m_psSmoothV = nv; m_psGlobal = ngl; m_psSteady = nst; m_psMatteBg = nmb; m_psSoftDepth = nsd; m_psThinFill = ntf; m_psPal = npal; m_psPicture = npic; m_psCopy2d = nc2d;
     Log("Shaders loaded (edge refinement: 4 halvings + 2 false-position; 2+2 on a dominant eye)");
     return true;
 }
@@ -736,6 +762,49 @@ void Renderer::SetParams(float lowTexelX, float lowTexelY, float guideTexelX, fl
     p.gapFill = cfg.gapFill;
     p.sharpen = cfg.shiftSharpen;
     p.sharpLuma = cfg.sharpenLuma ? 1.0f : 0.0f;
+    p.viewX0 = m_viewX0;
+    p.viewW = m_viewW;
+    p.viewH = m_viewH;
+    {
+        // Analogue filter. Signal: brightness blur, colour blur, ringing, colour offset, ghost, saturation
+        // (in samples of a 720-wide picture). Standard: how much detail brightness keeps, and the lines.
+        static const float kSig[6][6] = {
+            { 0.35f, 0.35f, 0.00f, 0.0f, 0.00f, 1.00f },   // RGB
+            { 0.45f, 0.90f, 0.10f, 0.0f, 0.00f, 1.00f },   // component
+            { 0.55f, 2.00f, 0.20f, 0.2f, 0.00f, 1.00f },   // S-Video
+            { 0.70f, 2.30f, 0.35f, 0.4f, 0.00f, 0.95f },   // composite
+            { 1.00f, 3.00f, 0.45f, 0.6f, 0.07f, 0.90f },   // RF
+            { 1.60f, 5.00f, 0.25f, 1.0f, 0.00f, 0.85f } }; // VHS
+        static const float kStdLuma[3] = { 1.2f, 1.0f, 0.85f };   // NTSC 4.2 MHz, PAL 5 MHz, SECAM 6 MHz
+        static const float kScan[4][2] = { { 0.0f, 0.3f }, { 0.30f, 0.36f }, { 0.50f, 0.30f }, { 0.75f, 0.22f } };
+        const int sg = std::clamp(cfg.analogSignal, 0, 5), sd = std::clamp(cfg.analogStandard, 0, 2), sc = std::clamp(cfg.analogScanlines, 0, 3);
+        p.anaAmount = cfg.analogAmount;
+        p.anaStd = (float)sd;
+        p.anaLines = sd == 0 ? 480.0f : 576.0f;
+        p.lumaSig = kSig[sg][0] * kStdLuma[sd];
+        p.chromaSig = kSig[sg][1];
+        p.ringing = kSig[sg][2];
+        p.chromaOff = kSig[sg][3];
+        p.rfGhost = kSig[sg][4];
+        p.sat = kSig[sg][5];
+        p.scanDepth = kScan[sc][0];
+        p.scanWidth = kScan[sc][1];
+    }
+    {
+        // TV picture settings.
+        static const float kTemp[4][3] = { { 0.92f, 0.98f, 1.10f }, { 1.0f, 1.0f, 1.0f }, { 1.05f, 1.0f, 0.90f }, { 1.08f, 0.98f, 0.80f } };
+        p.picBright = cfg.picBrightness * 0.002f;
+        p.picContrast = cfg.picContrast * 0.01f;
+        p.picColour = 1.0f + cfg.picColour / 50.0f;
+        p.picTint = cfg.picTint * (0.6f / 50.0f);   // up to about 34 degrees either way
+        p.picSharp = cfg.picSharpness / 50.0f;
+        p.picGamma = 1.0f + cfg.picGamma * 0.06f;
+        p.picBlack = cfg.picBlack * 0.3f;
+        p.picNr = (float)cfg.picNr;
+        const int t = std::clamp(cfg.picTemp, 0, 3);
+        p.tempR = kTemp[t][0]; p.tempG = kTemp[t][1]; p.tempB = kTemp[t][2];
+        p.picDemo = cfg.picDemo ? 1.0f : 0.0f;
+    }
     // In the depth model's pixels: a 518-wide model needs about twice the
     // growth (in output pixels) of a 1024-wide one, its edges being that much coarser.
     p.edgeGrow = m_guideW > 0 ? std::min(8.0f, std::round(cfg.edgeGrow * (float)m_fullW / (float)m_guideW)) : 0.0f;
@@ -827,22 +896,30 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     // same sharpness on screen for half the work.
     // (Side-by-side input already has each eye at half the width; top-and-bottom at half the height.)
     const bool tabInput = sbsInput && cfg.sbsTab;
-    const float eyeScaleX = cfg.renderScale * ((cfg.halfWidthEyes || (sbsInput && !tabInput)) ? 0.5f : 1.0f);
+    // 2D mode: one full-width picture (the lens is in 2D, so every column counts).
+    const float eyeScaleX = cfg.renderScale * (((cfg.halfWidthEyes && !cfg.mode2d) || (sbsInput && !tabInput)) ? 0.5f : 1.0f);
     const UINT eyeW = std::max(64u, (UINT)std::lround(cw * eyeScaleX));
     const UINT eyeH = std::max(64u, (UINT)std::lround(ch * cfg.renderScale * (tabInput ? 0.5f : 1.0f)));
     if (!EnsureOutput(eyeW, eyeH)) return false;
 
-    if (sbsInput && m_psCopySbs)
+    if ((sbsInput && m_psCopySbs) || (cfg.mode2d && m_psCopy2d))
     {
-        // Real stereo from the game: each half straight to its eye.
+        // Real stereo from the game: each half straight to its eye. 2D mode: the
+        // picture as it is in both halves (the left eye's half is what's shown),
+        // or a side-by-side game's left eye. No depth model at all.
         for (int eye = 0; eye < 2; ++eye)
         {
             float sign = eye == 0 ? 1.0f : -1.0f;
             if (cfg.swapEyes) sign = -sign;
+            if (cfg.mode2d) sign = 1.0f;
             SetParams(0, 0, 0, 0, sign, cfg, false);
             ID3D11ShaderResourceView* srvs[1] = { m_srcSrgb.Get() };
-            Draw(m_outRtv.Get(), (float)(eye * eyeW), 0, (float)eyeW, (float)eyeH, m_psCopySbs.Get(), srvs, 1);
+            Draw(m_outRtv.Get(), (float)(eye * eyeW), 0, (float)eyeW, (float)eyeH,
+                 sbsInput ? m_psCopySbs.Get() : m_psCopy2d.Get(), srvs, 1);
         }
+        // The TV's own processing, as on the 3D path: the analogue signal, then the picture settings.
+        if (cfg.analogFilter && cfg.analogAmount > 0.0f && !showDepth) RunPost(cfg, eyeW, eyeH, m_psPal.Get());
+        if (!cfg.PicNeutral() && !showDepth) RunPost(cfg, eyeW, eyeH, m_psPicture.Get());
         ID3D11ShaderResourceView* none[3] = {};
         m_ctx->PSSetShaderResources(0, 3, none);
         ID3D11RenderTargetView* noRtv = nullptr;
@@ -1227,6 +1304,9 @@ bool Renderer::ProcessFrame(ID3D11Texture2D* frame, UINT cropX, UINT cropY, UINT
     DrawEyes(cfg, showDepth, stereoDepth, eyeW, eyeH);
     if (m_aiGapOn) RunGapNet(eyeW, eyeH);
     m_aiGapOn = false;
+    // Like a TV: the analogue signal first, then the TV's own picture settings.
+    if (cfg.analogFilter && cfg.analogAmount > 0.0f && !showDepth && !m_previewShifted) RunPost(cfg, eyeW, eyeH, m_psPal.Get());
+    if (!cfg.PicNeutral() && !showDepth && !m_previewShifted) RunPost(cfg, eyeW, eyeH, m_psPicture.Get());
     m_outFresh = false;
     m_gt.Mark(m_ctx.Get(), GT_EYES);
     m_gt.End(m_ctx.Get());
@@ -1289,7 +1369,7 @@ namespace
     }
 }
 
-bool Renderer::SaveFrame(const std::wstring& base, std::string& error, bool saveSource)
+bool Renderer::SaveFrame(const std::wstring& base, std::string& error, bool saveSource, const std::vector<ScreenOverlay>* overlays, RECT area)
 {
     if (!m_out) { error = "there's no 3D picture yet (start 3D on a game first)"; return false; }
     auto readBack = [&](ID3D11Texture2D* tex, DXGI_FORMAT fmt, UINT& w, UINT& h, std::vector<BYTE>& px, UINT bpp) -> bool {
@@ -1327,6 +1407,41 @@ bool Renderer::SaveFrame(const std::wstring& base, std::string& error, bool save
     }
     if (!readBack(m_out.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, w, h, px, 4)) { error = "couldn't read the 3D picture back"; return false; }
     for (size_t i = 0; i < px.size(); i += 4) { std::swap(px[i], px[i + 2]); px[i + 3] = 255; }   // RGBA -> BGRA, opaque
+    const int areaW = area.right - area.left, areaH = area.bottom - area.top;
+    if (overlays && !overlays->empty() && areaW > 0 && areaH > 0)
+    {
+        // As seen on the screen: Windows draws them flat on top of the 3D
+        // picture, so they land in the same place in both eyes.
+        if (!WritePng(base + L"_3d_clean.png", w, h, w * 4, px.data(), GUID_WICPixelFormat32bppBGRA, error)) return false;
+        const int views = 2, viewW = (int)w / views;   // side by side (in 2D the left half is what's shown)
+        const float sx = (float)viewW / areaW, sy = (float)h / areaH;
+        for (const ScreenOverlay& o : *overlays)
+        {
+            const int ow = o.rect.right - o.rect.left, oh = o.rect.bottom - o.rect.top;
+            if (ow <= 0 || oh <= 0 || o.px.size() < (size_t)ow * oh * 4) continue;
+            const float a0 = std::clamp(o.alpha, 0.0f, 1.0f);
+            const int y0 = std::max(0, (int)std::floor((o.rect.top - area.top) * sy)), y1 = std::min((int)h, (int)std::ceil((o.rect.bottom - area.top) * sy));
+            const int x0 = std::max(0, (int)std::floor((o.rect.left - area.left) * sx)), x1 = std::min(viewW, (int)std::ceil((o.rect.right - area.left) * sx));
+            for (int y = y0; y < y1; ++y)
+            {
+                // Each picture pixel takes the overlay pixel under its centre.
+                const int oy = std::clamp((int)(((y + 0.5f) / sy + area.top) - o.rect.top), 0, oh - 1);
+                for (int x = x0; x < x1; ++x)
+                {
+                    const int ox = std::clamp((int)(((x + 0.5f) / sx + area.left) - o.rect.left), 0, ow - 1);
+                    const BYTE* s = &o.px[((size_t)oy * ow + ox) * 4];
+                    const float sa = s[3] / 255.0f * a0;
+                    if (sa <= 0.0f) continue;
+                    for (int v = 0; v < views; ++v)
+                    {
+                        BYTE* d = &px[((size_t)y * w + (size_t)v * viewW + x) * 4];
+                        for (int c = 0; c < 3; ++c)
+                            d[c] = (BYTE)std::clamp((int)std::lround(s[c] * a0 + d[c] * (1.0f - sa)), 0, 255);
+                    }
+                }
+            }
+        }
+    }
     if (!WritePng(base + L"_3d.png", w, h, w * 4, px.data(), GUID_WICPixelFormat32bppBGRA, error)) return false;
 
     if (m_depthFull && (m_haveDepth || m_gameLive))
@@ -2031,6 +2146,92 @@ void Renderer::RunGapNet(UINT eyeW, UINT eyeH)
     c->PSSetConstantBuffers(0, 1, m_cb.GetAddressOf());
 }
 
+bool Renderer::ReadSourceGray(float topFrac, std::vector<uint8_t>& gray, UINT& w, UINT& h, int mode)
+{
+    if (!m_src || !m_srcW || !m_srcH) return false;
+    const UINT y0 = std::min(m_srcH - 1, (UINT)std::lround(m_srcH * std::clamp(topFrac, 0.0f, 0.95f)));
+    const UINT rw = m_srcW, rh = m_srcH - y0;
+    if (rw != m_ocrW || rh != m_ocrH || y0 != m_ocrY0)
+    {
+        for (auto& t : m_ocrStage) t.Reset();
+        m_ocrPend[0] = m_ocrPend[1] = false;
+        m_ocrW = rw; m_ocrH = rh; m_ocrY0 = y0;
+        for (auto& t : m_ocrStage)
+            if (FAILED(MakeTexture(m_dev.Get(), rw, rh, DXGI_FORMAT_B8G8R8A8_TYPELESS, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ, 0, t.GetAddressOf())))
+                return false;
+    }
+    bool got = false;
+    // The copy asked for last time (long since finished), as grey.
+    const int prev = m_ocrIdx ^ 1;
+    if (m_ocrPend[prev])
+    {
+        D3D11_MAPPED_SUBRESOURCE ms{};
+        if (SUCCEEDED(m_ctx->Map(m_ocrStage[prev].Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &ms)))
+        {
+            const int s = rw > 2560 ? 2 : 1;   // the text reader's largest picture is about 2,600 pixels
+            w = rw / s; h = rh / s;
+            const size_t bpp = mode == 3 ? 4 : 1;
+            gray.resize((size_t)w * h * bpp);
+            for (UINT y = 0; y < h; ++y)
+            {
+                const uint8_t* row = static_cast<const uint8_t*>(ms.pData) + (size_t)y * s * ms.RowPitch;
+                for (UINT x = 0; x < w; ++x)
+                {
+                    const uint8_t* p = row + (size_t)x * s * 4;   // B, G, R, A
+                    if (mode == 3) { uint8_t* d = &gray[((size_t)y * w + x) * 4]; d[0] = p[0]; d[1] = p[1]; d[2] = p[2]; d[3] = 255; continue; }
+                    gray[(size_t)y * w + x] = mode == 1 ? std::min(p[0], std::min(p[1], p[2]))
+                                            : mode == 2 ? std::max(p[0], std::max(p[1], p[2]))
+                                                        : (uint8_t)((p[0] * 29 + p[1] * 150 + p[2] * 77) >> 8);
+                }
+            }
+            m_ctx->Unmap(m_ocrStage[prev].Get(), 0);
+            m_ocrPend[prev] = false;
+            got = true;
+        }
+    }
+    // Ask for the next one.
+    D3D11_BOX box{ 0, y0, 0, rw, m_srcH, 1 };
+    m_ctx->CopySubresourceRegion(m_ocrStage[m_ocrIdx].Get(), 0, 0, 0, 0, m_src.Get(), 0, &box);
+    m_ocrPend[m_ocrIdx] = true;
+    m_ocrIdx ^= 1;
+    return got;
+}
+
+// A pass over the finished side-by-side picture (the analogue filter, the TV
+// picture settings), one eye view at a time, reading a copy of it. Each view
+// is filtered in its own coordinates, so both eyes get exactly the same
+// treatment at the same spot.
+void Renderer::RunPost(const Config& cfg, UINT eyeW, UINT eyeH, ID3D11PixelShader* ps)
+{
+    D3D11_TEXTURE2D_DESC od{}, cd{};
+    m_out->GetDesc(&od);
+    if (m_palCopy) m_palCopy->GetDesc(&cd);
+    if (!m_palCopy || cd.Width != od.Width || cd.Height != od.Height || cd.Format != od.Format)
+    {
+        m_palCopy.Reset(); m_palCopySrv.Reset();
+        if (FAILED(MakeTexture(m_dev.Get(), od.Width, od.Height, od.Format, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, 0,
+                               m_palCopy.GetAddressOf())) ||
+            FAILED(MakeSrv(m_dev.Get(), m_palCopy.Get(), DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, m_palCopySrv.GetAddressOf())))
+        {
+            m_palCopy.Reset(); m_palCopySrv.Reset();
+            return;
+        }
+    }
+    ID3D11ShaderResourceView* none[16] = {};
+    m_ctx->PSSetShaderResources(0, 16, none);
+    ID3D11RenderTargetView* noRtv = nullptr;
+    m_ctx->OMSetRenderTargets(1, &noRtv, nullptr);
+    m_ctx->CopyResource(m_palCopy.Get(), m_out.Get());
+    for (int eye = 0; eye < 2; ++eye)
+    {
+        m_viewX0 = (float)(eye * eyeW); m_viewW = (float)eyeW; m_viewH = (float)eyeH;
+        SetParams(0, 0, 1.0f / od.Width, 1.0f / od.Height, 0, cfg, false);
+        ID3D11ShaderResourceView* s[1] = { m_palCopySrv.Get() };
+        Draw(m_outRtv.Get(), (float)(eye * eyeW), 0, (float)eyeW, (float)eyeH, ps, s, 1);
+    }
+    m_viewX0 = 0.0f; m_viewW = 0.0f; m_viewH = 0.0f;
+}
+
 // The gap marks (drawn as a second target beside the 3D picture, so exactly
 // its size: Direct3D draws nothing if two targets differ) and the copy of the
 // 3D picture the network reads. Remade whenever the 3D picture is.
@@ -2051,4 +2252,156 @@ bool Renderer::EnsureGapTargets()
            SUCCEEDED(MakeTexture(m_dev.Get(), od.Width, od.Height, od.Format, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, 0,
                                  m_outCopy.GetAddressOf())) &&
            SUCCEEDED(MakeSrv(m_dev.Get(), m_outCopy.Get(), od.Format, m_outCopySrv.GetAddressOf()));
+}
+
+
+// ---- The TV menu and caption in the picture ----------------------------------------------
+
+namespace
+{
+    // A rectangle of the target (the viewport) filled from the overlay's picture, which is
+    // premultiplied (Windows' layered-window bitmaps are), so it's laid over with "one, one minus alpha".
+    const char kOverlayHlsl[] =
+        "Texture2D t0 : register(t0); SamplerState s0 : register(s0);\n"
+        "struct V { float4 p : SV_Position; float2 uv : TEXCOORD0; };\n"
+        "V vs(uint id : SV_VertexID) { V o; float2 uv = float2((id << 1) & 2, id & 2); o.uv = uv;\n"
+        "  o.p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
+        "float4 ps(V i) : SV_Target { return t0.Sample(s0, i.uv); }\n";
+}
+
+void Renderer::SetOverlays(const std::vector<ScreenOverlay>& overlays, const RECT& area)
+{
+    m_ovDirty = true;
+    m_ovCount = 0;
+    const float aw = (float)(area.right - area.left), ah = (float)(area.bottom - area.top);
+    if (overlays.empty() || aw < 16 || ah < 16 || !m_eyeW || !m_eyeH || m_ovFailed) { m_ovActive = false; return; }
+    if (m_overlays.size() < overlays.size()) m_overlays.resize(overlays.size());
+    for (const ScreenOverlay& so : overlays)
+    {
+        const UINT w = (UINT)(so.rect.right - so.rect.left), h = (UINT)(so.rect.bottom - so.rect.top);
+        if (!w || !h || so.px.size() < (size_t)w * h * 4) continue;
+        Overlay& o = m_overlays[m_ovCount];
+        if (!o.tex || o.w != w || o.h != h)
+        {
+            o.tex.Reset(); o.srv.Reset();
+            if (FAILED(MakeTexture(m_dev.Get(), w, h, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, 0, o.tex.GetAddressOf())) ||
+                FAILED(m_dev->CreateShaderResourceView(o.tex.Get(), nullptr, o.srv.GetAddressOf())))
+            {
+                o.tex.Reset();
+                continue;
+            }
+            o.w = w; o.h = h;
+        }
+        // The fade, put into the picture (it's premultiplied, so all four channels scale).
+        if (so.alpha < 0.999f)
+        {
+            std::vector<BYTE> faded(so.px.begin(), so.px.begin() + (size_t)w * h * 4);
+            const int a = (int)std::lround(std::clamp(so.alpha, 0.0f, 1.0f) * 256.0f);
+            for (BYTE& b : faded) b = (BYTE)((b * a) >> 8);
+            m_ctx->UpdateSubresource(o.tex.Get(), 0, nullptr, faded.data(), w * 4, 0);
+        }
+        else m_ctx->UpdateSubresource(o.tex.Get(), 0, nullptr, so.px.data(), w * 4, 0);
+        // Where it goes in each eye's picture (the eye pictures are the output stretched to the screen).
+        o.x = (so.rect.left - area.left) * m_eyeW / aw;
+        o.y = (so.rect.top - area.top) * m_eyeH / ah;
+        o.sw = w * m_eyeW / aw;
+        o.sh = h * m_eyeH / ah;
+        ++m_ovCount;
+    }
+    m_ovActive = m_ovCount > 0;
+}
+
+void Renderer::Compose(unsigned long long outSeq)
+{
+    if (!m_ovActive || !m_out) return;
+    if (!m_ovDirty && outSeq == m_composedSeq && m_final) return;
+    D3D11_TEXTURE2D_DESC od{};
+    m_out->GetDesc(&od);
+    D3D11_TEXTURE2D_DESC fd{};
+    if (m_final) m_final->GetDesc(&fd);
+    if (!m_final || fd.Width != od.Width || fd.Height != od.Height)
+    {
+        m_final.Reset(); m_finalRtv.Reset(); m_finalSrv.Reset();
+        if (FAILED(MakeTexture(m_dev.Get(), od.Width, od.Height, od.Format, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,
+                               D3D11_USAGE_DEFAULT, 0, 0, m_final.GetAddressOf())) ||
+            FAILED(m_dev->CreateRenderTargetView(m_final.Get(), nullptr, m_finalRtv.GetAddressOf())) ||
+            FAILED(m_dev->CreateShaderResourceView(m_final.Get(), nullptr, m_finalSrv.GetAddressOf())))
+        {
+            Log("Renderer: couldn't make the picture for the menu (%u x %u); the menu stays a window", od.Width, od.Height);
+            m_final.Reset();
+            m_ovFailed = true;
+            m_ovActive = false;
+            return;
+        }
+    }
+    if (!m_ovVs || !m_ovPs || !m_ovBlend)
+    {
+        ComPtr<ID3DBlob> vb, pb, err;
+        if (FAILED(D3DCompile(kOverlayHlsl, sizeof(kOverlayHlsl) - 1, "overlay", nullptr, nullptr, "vs", "vs_5_0", 0, 0, vb.GetAddressOf(), err.GetAddressOf())) ||
+            FAILED(D3DCompile(kOverlayHlsl, sizeof(kOverlayHlsl) - 1, "overlay", nullptr, nullptr, "ps", "ps_5_0", 0, 0, pb.GetAddressOf(), err.ReleaseAndGetAddressOf())) ||
+            FAILED(m_dev->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), nullptr, m_ovVs.GetAddressOf())) ||
+            FAILED(m_dev->CreatePixelShader(pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, m_ovPs.GetAddressOf())))
+        {
+            Log("Renderer: the menu's shader didn't compile (%s); the menu stays a window", err ? (const char*)err->GetBufferPointer() : "");
+            m_ovFailed = true;
+            m_ovActive = false;
+            return;
+        }
+        D3D11_BLEND_DESC bd{};
+        bd.RenderTarget[0].BlendEnable = TRUE;
+        bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        D3D11_RASTERIZER_DESC rd{};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        rd.DepthClipEnable = TRUE;
+        rd.ScissorEnable = TRUE;
+        if (FAILED(m_dev->CreateBlendState(&bd, m_ovBlend.GetAddressOf())) || FAILED(m_dev->CreateRasterizerState(&rd, m_ovRaster.GetAddressOf())))
+        {
+            m_ovFailed = true;
+            m_ovActive = false;
+            return;
+        }
+    }
+    m_ctx->CopyResource(m_final.Get(), m_out.Get());
+    ID3D11ShaderResourceView* none[2] = {};
+    m_ctx->PSSetShaderResources(0, 2, none);
+    ID3D11RenderTargetView* rtv = m_finalRtv.Get();
+    m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    const float bf[4] = { 0, 0, 0, 0 };
+    m_ctx->OMSetBlendState(m_ovBlend.Get(), bf, 0xffffffff);
+    m_ctx->IASetInputLayout(nullptr);
+    m_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    m_ctx->VSSetShader(m_ovVs.Get(), nullptr, 0);
+    m_ctx->PSSetShader(m_ovPs.Get(), nullptr, 0);
+    ID3D11SamplerState* smp = m_linear.Get();
+    m_ctx->PSSetSamplers(0, 1, &smp);
+    for (size_t i = 0; i < m_ovCount; ++i)
+    {
+        const Overlay& o = m_overlays[i];
+        m_ctx->PSSetShaderResources(0, 1, o.srv.GetAddressOf());
+        for (int eye = 0; eye < 2; ++eye)   // the same place in both eyes: at the screen's depth
+        {
+            D3D11_VIEWPORT vp{ o.x + eye * (float)m_eyeW, o.y, o.sw, o.sh, 0.0f, 1.0f };
+            // (Kept inside its own eye's half, so a menu at the edge doesn't spill into the other eye.)
+            const float lo = eye * (float)m_eyeW, hi = lo + m_eyeW;
+            if (vp.TopLeftX >= hi || vp.TopLeftX + vp.Width <= lo) continue;
+            D3D11_RECT sc{ (LONG)lo, 0, (LONG)hi, (LONG)m_eyeH };
+            m_ctx->RSSetViewports(1, &vp);
+            m_ctx->RSSetScissorRects(1, &sc);
+            m_ctx->RSSetState(m_ovRaster.Get());
+            m_ctx->Draw(3, 0);
+        }
+    }
+    m_ctx->PSSetShaderResources(0, 2, none);
+    m_ctx->OMSetBlendState(nullptr, bf, 0xffffffff);
+    m_ctx->RSSetState(nullptr);
+    m_ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    m_composedSeq = outSeq;
+    m_ovDirty = false;
 }

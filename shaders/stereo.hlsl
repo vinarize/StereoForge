@@ -37,7 +37,30 @@ cbuffer Params : register(b0)
     float4 cropRect;     // close-up depth: the crop, x, y, width, height (fractions of the picture)
     float  softOn;       // soft hair edges: how much (0..1; fades in and out)
     float  sharpLuma;    // 1 = sharpen brightness only (no colour fringes), 0 = each colour channel
-    float2 pad3;
+    float  anaAmount;    // analogue filter: how much, 0..1
+    float  anaStd;       // 0 NTSC, 1 PAL, 2 SECAM
+    float  viewX0;       // analogue pass: this eye view's left edge in the output, in pixels
+    float  viewW;        // analogue pass: the eye view's size in pixels
+    float  viewH;
+    float  anaLines;     // visible lines of the standard (480 or 576)
+    float  lumaSig;      // brightness blur (samples of a 720-wide picture)
+    float  chromaSig;    // colour blur (same units)
+    float  ringing;      // brightness edge ringing
+    float  chromaOff;    // colour sitting to the right (samples)
+    float  rfGhost;      // RF: faint echo to the right
+    float  sat;          // colour saturation
+    float  scanDepth;    // scanlines: how dark between lines (0 = none)
+    float  scanWidth;    // scanlines: beam width (fraction of a line)
+    float  picBright;    // TV picture: brightness (black level lift)
+    float  picContrast;  // white level gain - 1
+    float  picColour;    // saturation (1 = as it comes)
+    float  picTint;      // hue turn (radians)
+    float  picSharp;     // sharpness (-1..1; below 0 softens)
+    float  picGamma;     // mid-tone exponent (1 = as it comes)
+    float  picBlack;     // black level boost (0..0.6)
+    float  picNr;        // noise reduction (0..3)
+    float  tempR, tempG, tempB;   // colour temperature gains
+    float  picDemo;      // demo split: 1 = settings on the right half only
 };
 
 // Fades the outer edge of each eye's view (the left edge of the left eye's,
@@ -628,62 +651,6 @@ bool ThinStrand(float2 uv, float2 px, out float nF)
     return aMax < 0.9 && nF < 1.0;
 }
 
-// The depth model's blur at a person's outline: across the outline the depth
-// fades from the person's to the background's over several pixels, so the
-// person's outermost pixels (a fingertip, the top of a thumb) came out partway
-// back, and in the shifted eye they lagged behind: thumbs went pointed,
-// fingertips broke off. Background pixels inside the fade moved with the
-// person instead. Where the fade sits between two clearly different colours,
-// each pixel takes the depth of the side whose colour it is: the depth's edge
-// lands on the picture's edge. Only near the matte's outline (person nearer,
-// background farther, within 12 px), and not where both sides look alike (a
-// floor sloping away keeps its smooth depth). The far side must be real
-// background (outside the matte): between two parts of people (a raised
-// sleeve and a hand behind it) a hard edge opened a gap that the eye filled
-// with the river beyond: a white patch.
-bool EdgeSnap(float2 uv, float n, float a, float2 px, out float nOut)
-{
-    nOut = n;
-    // Quick check first: any clearly different depth within 12 px?
-    bool any_ = false;
-    [unroll] for (int q = 0; q < 4; q++)
-    {
-        float2 o = (q == 0 ? float2(12, 0) : q == 1 ? float2(-12, 0) : q == 2 ? float2(0, 12) : float2(0, -12)) * px;
-        any_ = any_ || abs(depthTex.SampleLevel(pointClamp, uv + o, 0) - n) > 0.08;
-    }
-    if (!any_) return false;
-    float3 c0 = pow(max(srcColor.SampleLevel(linClamp, uv, 0).rgb, 0.0), 1.0 / 2.2);
-    float nb = -1.0, fb = 9.0;
-    float3 cN = 0.0, cF = 0.0;
-    [unroll] for (int j = 0; j < 8; j++)
-    {
-        float ang = j * 0.785398;
-        float2 dir = float2(cos(ang), sin(ang)) * px;
-        [unroll] for (int k = 1; k <= 4; k++)
-        {
-            float2 p = uv + dir * (k * 3.0);
-            float ds = depthTex.SampleLevel(pointClamp, p, 0);
-            if (ds > n + 0.08 && ds > nb && alphaTex.SampleLevel(linClamp, p, 0) > 0.5)
-            { nb = ds; cN = pow(max(srcColor.SampleLevel(linClamp, p, 0).rgb, 0.0), 1.0 / 2.2); }
-            if (ds < n - 0.08 && ds < fb && alphaTex.SampleLevel(linClamp, p, 0) < 0.1)
-            { fb = ds; cF = pow(max(srcColor.SampleLevel(linClamp, p, 0).rgb, 0.0), 1.0 / 2.2); }
-        }
-    }
-    float3 v = cF - cN;
-    float con2 = dot(v, v);
-    if (nb < 0.0 || fb > 8.0 || con2 <= 0.0225) return false;
-    // Only a blend of the two sides' colours (on the line between them): a
-    // third colour (bright background showing between a white sleeve and a
-    // hand, nearer the sleeve's colour than the pillar's) is neither side,
-    // and taking the sleeve's depth made a white patch float beside the arm.
-    float t = dot(c0 - cN, v) / con2;
-    if (length(c0 - cN - t * v) > 0.1) return false;
-    // Up only inside the matte's soft outline, not where it reads solid: a
-    // matte that runs two people together covers background between them.
-    if (t < 0.5 && a > 0.3 && a < 0.95) { nOut = nb; return true; }
-    if (t > 0.5 && a < 0.5) { nOut = fb; return true; }
-    return false;
-}
 float PSThinFill(VSOut i) : SV_Target
 {
     float n = depthTex.SampleLevel(pointClamp, i.uv, 0);
@@ -694,9 +661,8 @@ float PSThinFill(VSOut i) : SV_Target
     float2 px = 1.0 / float2(dw, dh);
     float nStrand;
     if (a > 0.05 && ThinStrand(i.uv, px, nStrand)) return n;   // a loose strand keeps the depth model's own depth
-    // EdgeSnap (above) is off: on the bench (StereoForge --bench) its pixel-by-
-    // pixel choices left speckles and a floating white patch beside a raised
-    // sleeve, which outweighed the rounder thumb it gave. Kept for tuning.
+    // (Edge snap, which set outline pixels to one side's depth by colour, was
+    // removed in v57n: the bench showed speckles and a white patch beside a sleeve.)
     if (a <= 0.5) return n;
     // background within 12 pixels on each side?
     bool l = false, r = false, u = false, d = false;
@@ -1101,4 +1067,187 @@ float4 PSCopySBS(VSOut i) : SV_Target
     if (sbsTab > 0.5) p.y = (p.y + which) * 0.5;   // top-and-bottom: top half for the left eye
     else              p.x = (p.x + which) * 0.5;   // side by side: left half for the left eye
     return float4(Deghost(srcColor.SampleLevel(linClamp, p, 0).rgb) * EdgeMask(i.uv), 1.0);
+}
+
+// 2D mode: the picture as it comes (no 3D, no ghosting reduction, no floating window).
+float4 PSCopy2D(VSOut i) : SV_Target
+{
+    return float4(srcColor.SampleLevel(linClamp, i.uv, 0).rgb, 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// Analogue filter, a pass over the finished side-by-side picture, one eye view
+// at a time (srcColor: a copy of it; guideTexel: 1 / its size). It works in the
+// view's own coordinates, so both eyes are treated identically at the same
+// spot and nothing differs between them. Scaled to a 720-sample-wide picture
+// with the standard's lines, whatever the output size. Nothing moves (no noise,
+// dot crawl or interlace flicker).
+//   NTSC:  YIQ; Q (the purple-green axis) far softer than I; brightness softer.
+//   PAL:   YUV; colour averaged with the line above (the PAL delay line).
+//   SECAM: YDbDr; each line carries only one of the two colours, so the other
+//          comes from the line above; brightness sharper.
+// The signal (RGB .. VHS) sets the blurs, ringing, colour offset, ghost and saturation.
+float3 AnaToSig(float3 lin)
+{
+    float3 g = pow(saturate(lin), 1.0 / 2.2);   // the signal is gamma-encoded
+    float y = dot(g, float3(0.299, 0.587, 0.114));
+    if (anaStd < 0.5) return float3(y, dot(g, float3(0.596, -0.274, -0.322)), dot(g, float3(0.211, -0.523, 0.312)));
+    if (anaStd < 1.5) return float3(y, 0.492 * (g.b - y), 0.877 * (g.r - y));
+    return float3(y, dot(g, float3(-0.450, -0.883, 1.333)), dot(g, float3(-1.333, 1.116, 0.217)));
+}
+float3 AnaFromSig(float3 s)
+{
+    float3 g;
+    if (anaStd < 0.5) g = float3(s.x + 0.956 * s.y + 0.621 * s.z, s.x - 0.272 * s.y - 0.647 * s.z, s.x - 1.106 * s.y + 1.703 * s.z);
+    else if (anaStd < 1.5) g = float3(s.x + 1.140 * s.z, s.x - 0.395 * s.y - 0.581 * s.z, s.x + 2.032 * s.y);
+    else g = float3(s.x + 0.0000923 * s.y - 0.5259126 * s.z, s.x - 0.1291329 * s.y + 0.2678993 * s.z, s.x + 0.6646791 * s.y - 0.0000792 * s.z);
+    return g;   // gamma-encoded
+}
+float3 AnaFetch(float2 viewPx)
+{
+    viewPx = clamp(viewPx, 0.5, float2(viewW, viewH) - 0.5);
+    float2 uv = float2(viewX0 + viewPx.x, viewPx.y) * guideTexel;
+    return AnaToSig(srcColor.SampleLevel(linClamp, uv, 0).rgb);
+}
+float4 PSAnalog(VSOut i) : SV_Target
+{
+    float2 p = i.uv * float2(viewW, viewH);
+    float u = viewW / 720.0;                 // output pixels per sample
+    float lineH = viewH / anaLines;          // output pixels per line
+    float3 orig = AnaFetch(p);
+
+    // Brightness: a blur, plus some of the difference from a wider one (ringing),
+    // plus (RF) a faint echo from a little to the left.
+    float yN = 0.0, wN = 0.0, yW = 0.0, wW = 0.0;
+    [unroll] for (int k = -4; k <= 4; k++)
+    {
+        float a = exp(-0.5 * (k * 0.75) * (k * 0.75));
+        yN += AnaFetch(p + float2(k * 0.75 * lumaSig * u, 0.0)).x * a; wN += a;
+        yW += AnaFetch(p + float2(k * 0.75 * 2.2 * lumaSig * u, 0.0)).x * a; wW += a;
+    }
+    yN /= wN; yW /= wW;
+    float yOut = yN + ringing * (yN - yW);
+    if (rfGhost > 0.0) yOut = lerp(yOut, AnaFetch(p - float2(14.0 * u, 0.0)).x, rfGhost);
+
+    // Colour: a wide sideways blur, offset to the right; which lines it comes from depends on the standard.
+    float lineNo = floor(p.y / lineH);
+    float odd = fmod(lineNo, 2.0);
+    float rowA = 0.0, rowB = -lineH;                 // PAL: this line and the one above, both colours
+    float2 c = 0.0, w2 = 0.0;
+    [unroll] for (int k2 = -4; k2 <= 4; k2++)
+    {
+        float a = exp(-0.5 * (k2 * 0.75) * (k2 * 0.75));
+        float x = (k2 * 0.75 * chromaSig - chromaOff) * u;
+        if (anaStd < 0.5)
+        {
+            // NTSC: I as wide as the signal allows, Q about 2.5 times wider.
+            c.x += AnaFetch(p + float2(x, 0.0)).y * a;
+            c.y += AnaFetch(p + float2((k2 * 0.75 * chromaSig * 2.5 - chromaOff) * u, 0.0)).z * a;
+            w2 += a;
+        }
+        else if (anaStd < 1.5)
+        {
+            c += (AnaFetch(p + float2(x, rowA)).yz + AnaFetch(p + float2(x, rowB)).yz) * a;
+            w2 += 2.0 * a;
+        }
+        else
+        {
+            // SECAM: Db on even lines, Dr on odd ones; the missing one from the line above.
+            c.x += AnaFetch(p + float2(x, odd > 0.5 ? -lineH : 0.0)).y * a;
+            c.y += AnaFetch(p + float2(x, odd > 0.5 ? 0.0 : -lineH)).z * a;
+            w2 += a;
+        }
+    }
+    c = c / w2 * sat;
+
+    float3 sig = lerp(orig, float3(yOut, c), anaAmount);
+    float3 g = saturate(AnaFromSig(sig));
+
+    // Scanlines: a bright beam in the middle of each line, wider for brighter
+    // pixels (as on a CRT), evened out so the overall brightness stays the same.
+    if (scanDepth > 0.0)
+    {
+        float f = frac(p.y / lineH) - 0.5;
+        float wBeam = scanWidth * (1.0 + 0.6 * dot(g, float3(0.299, 0.587, 0.114)));
+        float beam = exp(-0.5 * (f / wBeam) * (f / wBeam)) / min(1.0, wBeam * 2.5066);
+        g *= lerp(1.0, beam, scanDepth * anaAmount);
+    }
+    return float4(pow(saturate(g), 2.2), 1.0);
+}
+
+// ---------------------------------------------------------------------------
+// TV picture settings, like a TV's own picture menu: a pass over the finished
+// side-by-side picture, one eye view at a time, in the view's own coordinates
+// (both eyes get exactly the same treatment). In the order a TV works:
+// noise reduction (within this frame only: nothing is carried over from
+// earlier frames), sharpness, colour and tint, contrast and brightness, gamma,
+// black level boost, colour temperature.
+float3 PicFetch(float2 viewPx)
+{
+    viewPx = clamp(viewPx, 0.5, float2(viewW, viewH) - 0.5);
+    float2 uv = float2(viewX0 + viewPx.x, viewPx.y) * guideTexel;
+    return pow(saturate(srcColor.SampleLevel(linClamp, uv, 0).rgb), 1.0 / 2.2);   // gamma-encoded
+}
+float4 PSPicture(VSOut i) : SV_Target
+{
+    float2 p = i.uv * float2(viewW, viewH);
+    float3 c = PicFetch(p);
+
+    // Demo split, as on a showroom TV: the left half as it comes, a fine line, the right half adjusted.
+    // In each eye's own view, so both eyes split at the same place.
+    if (picDemo > 0.5)
+    {
+        float lineW = max(1.0, viewW / 1920.0);
+        if (abs(p.x - viewW * 0.5) < lineW) return float4(0.8, 0.8, 0.8, 1.0);
+        if (p.x < viewW * 0.5) return float4(pow(c, 2.2), 1.0);
+    }
+
+    // Noise reduction: an edge-keeping blur (neighbours much brighter or darker don't count).
+    if (picNr > 0.0)
+    {
+        float r = picNr > 2.5 ? 2.0 : 1.0;
+        float sr = 0.02 + 0.02 * picNr;                // how big a difference still counts as noise
+        float l0 = Luma(c);
+        float3 acc = 0.0; float wsum = 0.0;
+        [unroll] for (int dy = -2; dy <= 2; dy++)
+            [unroll] for (int dx = -2; dx <= 2; dx++)
+            {
+                if (abs(dx) > r || abs(dy) > r) continue;
+                float3 n = PicFetch(p + float2(dx, dy));
+                float dl = Luma(n) - l0;
+                float w = exp(-(dx * dx + dy * dy) / (1.2 * r * r)) * exp(-dl * dl / (2.0 * sr * sr));
+                acc += n * w; wsum += w;
+            }
+        c = acc / wsum;
+    }
+
+    // Sharpness: brightness detail lifted (above 0), or a light softening (below 0).
+    if (picSharp != 0.0)
+    {
+        float3 around = (PicFetch(p + float2(1, 0)) + PicFetch(p - float2(1, 0)) + PicFetch(p + float2(0, 1)) + PicFetch(p - float2(0, 1))) * 0.25;
+        if (picSharp > 0.0) c += (Luma(c) - Luma(around)) * picSharp * 1.5;
+        else c = lerp(c, around, -picSharp * 0.6);
+    }
+
+    // Colour and tint: saturation and a turn of the hue (YIQ: tint moves skin tones between red and green).
+    float y = Luma(c);
+    float ci = dot(c, float3(0.596, -0.274, -0.322)), cq = dot(c, float3(0.211, -0.523, 0.312));
+    float cs = cos(picTint), sn = sin(picTint);
+    float i2 = (ci * cs - cq * sn) * picColour, q2 = (ci * sn + cq * cs) * picColour;
+    c = float3(y + 0.956 * i2 + 0.621 * q2, y - 0.272 * i2 - 0.647 * q2, y - 1.106 * i2 + 1.703 * q2);
+
+    // Contrast (white level) and brightness (black level), then gamma.
+    c = c * (1.0 + picContrast) + picBright;
+    c = pow(saturate(c), picGamma);
+
+    // Black level boost: deeper shadows, mid-tones and highlights untouched.
+    if (picBlack > 0.0)
+    {
+        float f = smoothstep(0.0, 0.35, Luma(c));
+        c *= lerp(1.0, 0.5 + 0.5 * f, picBlack);
+    }
+
+    // Colour temperature, in linear light.
+    float3 lin = pow(saturate(c), 2.2) * float3(tempR, tempG, tempB);
+    return float4(saturate(lin), 1.0);
 }

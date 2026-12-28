@@ -35,6 +35,14 @@
 #include "gamedepth.h"
 #include "sliders.h"
 #include "stats.h"
+#include "tvmenu.h"
+#include "audio.h"
+#include "translate.h"
+#include "mic.h"
+#include "lyrics.h"
+#include <array>
+#include <map>
+#include "study.h"
 #include "download.h"
 #include "renderer.h"
 #include "metric.h"
@@ -56,21 +64,39 @@ namespace
 {
     constexpr UINT WM_TRAY = WM_APP + 1;
     constexpr UINT WM_DOWNLOAD_DONE = WM_APP + 7;
+    constexpr UINT_PTR kLyricsTimer = 7702;   // karaoke lyrics from LRCLIB: the line shown, ten times a second
+    constexpr UINT WM_TR_SETUP = WM_APP + 8;   // a file of the screen reader downloaded (wParam 1 ok)
 
     enum : int
     {
         HK_TOGGLE = 1, HK_DEPTH_UP, HK_DEPTH_DOWN, HK_POP_MORE, HK_POP_LESS,
-        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS, HK_SAVE_FRAME, HK_TEST, HK_AB, HK_MOTION, HK_GAP, HK_PREVIEW, HK_COLLECT,
+        HK_SWAP, HK_SHOW_DEPTH, HK_QUIT, HK_GAME_NEAR, HK_GAME_FAR, HK_SLIDERS, HK_STATS, HK_SAVE_FRAME, HK_TEST, HK_AB, HK_MOTION, HK_GAP, HK_PREVIEW, HK_COLLECT, HK_PAL, HK_TV, HK_2D, HK_TRANSLATE, HK_LEARN, HK_WORDS, HK_AREA,
     };
     enum : UINT
     {
         ID_START = 100, ID_START_DELAYED, ID_STOP, ID_SHOW_DEPTH, ID_SWAP, ID_SETTINGS, ID_RELOAD, ID_LOG, ID_QUIT,
         ID_MODEL_FIRST = 200,   // + index into kModels
         ID_RATE_FIRST = 300,    // + index into kRates
-        ID_OUT_DIRECT = 400, ID_OUT_LOOM, ID_GAME_DEPTH, ID_SLIDERS, ID_SBS, ID_KBHOOK, ID_STATS, ID_PROFILE,
+        ID_OUT_DIRECT = 400, ID_OUT_LOOM, ID_GAME_DEPTH, ID_SLIDERS, ID_TV, ID_2D, ID_TRANSLATE, ID_SBS, ID_KBHOOK, ID_STATS, ID_PROFILE,
         ID_PRESET_FIRST = 500,  // + Preset
         ID_LATENCY_FIRST = 600, // + 1..3
         ID_RECT_FIRST = 700,    // + index into kRects
+        ID_ANA_STD_FIRST = 1700,   // analogue filter: + 0 off, 1 NTSC, 2 PAL, 3 SECAM
+        ID_ANA_SIG_FIRST = 1710,   // + signal 0..5
+        ID_ANA_SCAN_FIRST = 1720,  // + scanlines 0..3
+        ID_ANA_AMT_FIRST = 1730,   // + strength 0..3 (25, 50, 75, 100%)
+        ID_TV_SKIN_FIRST = 1740,   // + TV menu skin (up to 20)
+        ID_PIC_MODE_FIRST = 1760,  // + TV picture mode 0..4
+        ID_TV_LANG_FIRST = 1770,   // + TV menu language 0..10
+        ID_TR_ENGINE_FIRST = 1790, // live translation: + 0 offline, 2 Google (free web)
+        ID_TR_TARGET_FIRST = 1800, // + language 0..8
+        ID_TR_AREA_FIRST = 1815,   // + 0 subtitles, 1 whole screen
+        ID_TR_PASTE = 1820,         // (now: download the screen reader)
+        ID_TR_SOURCE_FIRST = 1825, // + 0 Japanese, 1 English, 2 Chinese, 3 Korean
+        ID_TR_CAPTION_FIRST = 1830, // + 0 under the text, 1 bottom, 2 top
+        ID_TR_PIXEL = 1835,
+        ID_TR_LEARN = 1845, ID_TR_WORDS = 1846, ID_TR_AREA = 1847,
+        ID_TR_READER_FIRST = 1840,  // + 0 the offline reader, 1 Windows'
         ID_SAVE_FRAME = 800, ID_TEST, ID_CAPTURES, ID_RESHADE_CHECK,
         ID_PICK_FIRST = 900,        // + index into g.pick (up to 16)
         ID_PROF_AUTO_FIRST = 1000,  // + index into g.profMenu
@@ -123,7 +149,32 @@ namespace
         GameDepth gameDepth;
         SliderPanel sliders;
         StatsWindow stats;
+        TvMenu tv;                      // the retro TV menu (arrow keys)
+        TvCaption caption;              // live translation: the caption bar
+        LiveTranslate live;             // live translation: reading and translating
+        // Karaoke (TV menu KARAOKE page): the mic through the speakers, the lyrics with furigana and
+        // romaji (live translation, set up for lyrics), and each song's settings remembered.
+        MicMonitor mic;
+        bool karaoke = false;           // karaoke mode (live translation set up for lyrics)
+        bool karTurnedTrOn = false;     // karaoke mode turned live translation on (so it turns it off again)
+        bool karPrevLearn = false, karPrevEnabled = false;
+        int karPrevArea = 0, karPrevCaption = 0, karPrevSource = 0, karPrevTarget = 0;
+        HWND karWnd = nullptr;          // the window playing the song (the last other program in front)
+        std::wstring karSong;           // its song (from the window title)
+        std::map<std::wstring, std::array<float, 4>> karSongs;   // song: mic volume, echo, music volume, lyrics timing
+        bool karSongsLoaded = false;
+        OnlineLyrics lyrics;            // karaoke lyrics from LRCLIB
+        bool karOnline = false;         // karaoke mode is showing LRCLIB's lyrics (not reading the screen)
+        float karOffset = 0.0f;         // this song's lyrics timing, seconds (remembered per song)
+        std::wstring karShown;          // the lyrics on screen now
+        bool karSaving = false;
+        int trWant = 1;                 // what the download gets: 1 the Japanese reader, 2 the Korean reader, 4 the offline translator
+        // The TV menu and caption drawn into the 3D picture: what was last handed to the renderer.
+        unsigned ovTvSeq = ~0u, ovCapSeq = ~0u;
+        RECT ovArea{};
         ModelDownload download;         // a depth model being downloaded from the tray menu
+        ModelDownload trDownload;       // the offline reader and translator, file by file
+        int trSetupStep = -1;           // which file (-1: not downloading)
         std::wstring downloadKey;
         unsigned statTicks = 0;         // the log gets every second set of numbers
         bool paused = false;            // the game isn't in front: no capture work, no depth
@@ -278,7 +329,7 @@ namespace
         if (!g.trayAdded) return;
         wchar_t tip[128];
         if (g.active)
-            swprintf_s(tip, L"StereoForge: 3D on, %.0f fps\nDepth %.1f%%, pop-out %.2f",
+            swprintf_s(tip, g.cfg.mode2d ? L"StereoForge: 2D on, %.0f fps" : L"StereoForge: 3D on, %.0f fps\nDepth %.1f%%, pop-out %.2f",
                        g.fps, g.cfg.strength * 100.0f, 1.0f - g.renderer.Convergence(g.cfg));
         else
             swprintf_s(tip, L"StereoForge: waiting\nCtrl+Alt+3 on the game to start");
@@ -495,6 +546,10 @@ namespace
     {
         Step("stopping 3D");
         if (!g.active) return;
+        g.tv.SetEmbedded(false);
+        g.caption.SetEmbedded(false);
+        g.ovTvSeq = g.ovCapSeq = ~0u;
+        g.live.Stop(g.caption);
         g.capture.Stop();
         g.katanga.Stop();
         HideAnchor();
@@ -642,7 +697,7 @@ namespace
         g.sbsSession = g.sbsNext;
         g.sbsNext = false;
         if (g.sbs) Log("Input: the game shows side-by-side 3D itself; passing it straight through");
-        std::wstring msg = L"3D on: " + WindowTitle(target);
+        std::wstring msg = std::wstring(g.cfg.mode2d ? L"2D on: " : L"3D on: ") + WindowTitle(target);
         if (g.sbs) msg += L"\n(the game's own side-by-side 3D)";
         if (!g.profile.empty()) msg += L"\n(with this game's own settings)";
         if (!ac.empty()) msg += L"\n" + ac + L" found: keyboard hook off for this game (the tray menu always works)";
@@ -666,6 +721,21 @@ namespace
     // them is on, otherwise into the main settings.
     void SaveSettings()
     {
+        // Karaoke changes live translation's settings while it's on; those changes aren't kept
+        // (what's saved is how they were before karaoke).
+        if (g.karaoke && !g.karSaving)
+        {
+            g.karSaving = true;
+            const Config keep = g.cfg;
+            g.cfg.trArea = g.karPrevArea; g.cfg.trCaption = g.karPrevCaption; g.cfg.trLearn = g.karPrevLearn;
+            g.cfg.trSource = g.karPrevSource; g.cfg.trTarget = g.karPrevTarget;
+            g.cfg.trEnabled = g.karPrevEnabled;
+            SaveSettings();
+            g.cfg.trArea = keep.trArea; g.cfg.trCaption = keep.trCaption; g.cfg.trLearn = keep.trLearn;
+            g.cfg.trSource = keep.trSource; g.cfg.trTarget = keep.trTarget; g.cfg.trEnabled = keep.trEnabled;
+            g.karSaving = false;
+            return;
+        }
         if (!g.profile.empty())
         {
             if (!g.sbsSession) g.cfg.sideBySide = g.sbs;
@@ -693,6 +763,7 @@ namespace
         StampSettings();
         g.depth.SetTuning(g.cfg.depthCurve, g.cfg.temporal);
         UpdateTooltip();
+        g.tv.Redraw();   // the TV menu shows the new values
     }
 
     void ShowSliders()
@@ -702,6 +773,28 @@ namespace
             else { g.depth.SetTuning(g.cfg.depthCurve, g.cfg.temporal); UpdateTooltip(); }
         });
     }
+
+    // The retro TV menu (arrow keys, like a TV remote): the most-used settings on five pages. Changes
+    // go through the same paths as the tray menu, so they're saved per game too.
+    void ToggleTvMenu();
+    void Toggle2D();
+    void ToggleTranslate();
+    std::wstring TranslationStatus();
+    void OfferTranslatorDownload();
+    void OfferKoreanDownload();
+    void OfferOfflineTranslatorDownload();
+    void ToggleLearn();
+    void ShowWords();
+    void TranslateArea();
+    void ToggleKaraoke();
+    void KaraokeLanguage();
+    void KaraokeLyricsTick();
+    HWND KaraokeWindow();
+    void ToggleMic();
+    void KaraokeBeat();
+    void KaraokeRemember();
+    float MusicVolume();
+    void SetMusicVolume(float v);
 
     void ToggleStats()
     {
@@ -729,13 +822,7 @@ namespace
     };
     const ModelInfo kModels[] = {
         { L"v3",      L"da3_mono_large_fp16.onnx",           L"Depth Anything 3 Large (best)", DepthNorm::ImageNet, DepthOutput::Disparity, -1  },
-        { L"v3base",  L"da3_base.onnx",                      L"Depth Anything 3 Base",         DepthNorm::ImageNet, DepthOutput::Depth,     518 },
-        { L"v3small", L"da3_small.onnx",                     L"Depth Anything 3 Small",        DepthNorm::ImageNet, DepthOutput::Depth,     518 },
-        { L"v2large", L"depth_anything_v2_large_fp16.onnx",  L"Depth Anything V2 Large",       DepthNorm::ImageNet, DepthOutput::Disparity, 0   },
-        { L"v2base",  L"depth_anything_v2_base_fp16.onnx",   L"Depth Anything V2 Base",        DepthNorm::ImageNet, DepthOutput::Disparity, 0   },
         { L"v2",      L"depth_anything_v2_small_fp16.onnx",  L"Depth Anything V2 Small",       DepthNorm::ImageNet, DepthOutput::Disparity, 0   },
-        { L"yolo26s", L"yolo26s_depth.onnx",                 L"YOLO26s depth",                 DepthNorm::Unit,     DepthOutput::Depth,     768 },
-        { L"yolo26n", L"yolo26n_depth.onnx",                 L"YOLO26n depth (fastest)",       DepthNorm::Unit,     DepthOutput::Depth,     768 },
         // ZipDepth (University of Bologna, MIT): tiny and fast, distilled from
         // Depth Anything V2 Large, with sharp edges. Made for one size each.
         { L"zipdepth",   L"zipdepth_672x384.onnx",           L"ZipDepth (fast, sharp edges)",  DepthNorm::Unit,     DepthOutput::Disparity, 0, 672, 384 },
@@ -745,7 +832,7 @@ namespace
         // things (strands of hair, poles) whole. Same speed. Made locally, not downloaded.
         { L"zipdepthsharp", L"zipdepth_sharp_1024x576.onnx", L"ZipDepth HD Sharp (fine detail)", DepthNorm::Unit,   DepthOutput::Disparity, 0, 1024, 576 },
     };
-    const size_t kV2Small = 5;   // the fallback
+    const size_t kV2Small = 1;   // the fallback
 
     const ModelInfo* FindModel(const std::wstring& key)
     {
@@ -759,8 +846,7 @@ namespace
 
     // Where the downloadable models come from, with their exact size and
     // SHA-256 (taken from the genuine files). The two largest are checked by
-    // exact size only. ZipDepth comes in the release zip; YOLO26 and MiDaS are
-    // made by export_models.bat.
+    // exact size only. ZipDepth comes in the release zip.
     struct ModelSource
     {
         const wchar_t* key;
@@ -772,16 +858,6 @@ namespace
     const ModelSource kSources[] = {
         { L"v3", L"https://huggingface.co/Jens-Duttke/Depth-Anything-3-MONO-ONNX/resolve/main/da-v3-mono-large_fp16_opset21_optimized.onnx",
           nullptr, 687732291ull, "" },
-        { L"v3base", L"https://huggingface.co/zerochocobo/DepthAnything3_ONNX/resolve/main/da3_base.onnx",
-          L"https://huggingface.co/zerochocobo/DepthAnything3_ONNX/resolve/main/models/DA3/da3_base.onnx",
-          393887671ull, "a2230abae51a8a07e52196e8fedc923bdd29630e9b3cc80f085964000ed573fa" },
-        { L"v3small", L"https://huggingface.co/zerochocobo/DepthAnything3_ONNX/resolve/main/da3_small.onnx",
-          L"https://huggingface.co/zerochocobo/DepthAnything3_ONNX/resolve/main/models/DA3/da3_small.onnx",
-          100704575ull, "d659ca25f1c665d5c064a64294d5fd0303e456aa94bf224a7777d9682cac7a39" },
-        { L"v2large", L"https://huggingface.co/onnx-community/depth-anything-v2-large/resolve/main/onnx/model_fp16.onnx",
-          nullptr, 668656405ull, "" },
-        { L"v2base", L"https://huggingface.co/onnx-community/depth-anything-v2-base/resolve/main/onnx/model_fp16.onnx",
-          nullptr, 194570657ull, "822e6c12f36cd46753dcf229ce87199310533de2d533a527756b8ef30a76d158" },
         // Real-world depth's metric model (Depth Anything 3 Metric Large, 280 x 504).
         // Hugging Face shows its SHA-256 but not its exact size, so it's checked by hash.
         // Soft hair edges' matting model (MODNet, Apache-2.0, via Xenova's ONNX export).
@@ -975,6 +1051,13 @@ namespace
     {
         std::wstring want = Lower(g.cfg.depthModel);
         if (want == L"midas") want = L"v2";   // MiDaS was removed
+        // Retired in v57q (slower than ZipDepth HD without better depth, or beaten
+        // by Depth Anything 3 Large): settings that still name one move on.
+        if (want == L"v2large" || want == L"v2base")
+            want = FileExists(g.dir + L"\\models\\da3_mono_large_fp16.onnx") ? L"v3" : L"zipdepthhd";
+        else if (want == L"v3base" || want == L"v3small" || want == L"yolo26n" || want == L"yolo26s")
+            want = L"zipdepthhd";
+        if (want != Lower(g.cfg.depthModel)) g.cfg.depthModel = want;
         std::wstring model;
         DepthNorm norm = DepthNorm::ImageNet;
         DepthOutput output = DepthOutput::Disparity;
@@ -996,9 +1079,9 @@ namespace
             }
             else if (want != L"v2")
             {
-                const bool yolo = want.rfind(L"yolo", 0) == 0 || want.rfind(L"zipdepth", 0) == 0;
+                const bool zip = want.rfind(L"zipdepth", 0) == 0;
                 Notify(std::wstring(m->label) + L" isn't downloaded yet, so V2 Small is used.\n" +
-                       (yolo ? L"Run export_models.bat to make it." : L"Run get_files.bat to get it."));
+                       (zip ? L"It comes in the release zip's models folder." : L"Run get_files.bat to get it."));
             }
         }
         else
@@ -1078,8 +1161,17 @@ namespace
 
     // After settings changed as a whole (a game's own settings, a preset, the
     // file reloaded): redo what needs more than a redraw.
+    // The translator in use, for live translation and karaoke (Microsoft's key decrypted here).
+    void ApplyTranslator()
+    {
+        std::wstring key = g.cfg.trKeyMicrosoft.empty() ? std::wstring() : UnprotectKey(g.cfg.trKeyMicrosoft);
+        SetOnlineTranslator(g.cfg.trEngine, key, g.cfg.trMsRegion);
+        if (!key.empty()) SecureZeroMemory(&key[0], key.size() * sizeof(wchar_t));
+    }
+
     void SettingsChanged(const Config& old)
     {
+        ApplyTranslator();
         g.depth.SetTuning(g.cfg.depthCurve, g.cfg.temporal);
         if (Lower(old.depthModel) != Lower(g.cfg.depthModel) || old.v3Size != g.cfg.v3Size || old.depthSquare != g.cfg.depthSquare ||
             old.depthNorm != g.cfg.depthNorm || old.depthOutput != g.cfg.depthOutput)
@@ -1253,12 +1345,32 @@ namespace
     void LoadGapNet();
     void WeaveIfDue();
 
+    // A translation key just pasted into the settings file (tr_key): kept encrypted
+    // for this Windows user instead, as Microsoft Translator's key, and the plain copy dropped.
+    bool SecureKey(Config& c)
+    {
+        if (c.trKeyPlain.empty()) return false;
+        std::wstring k = c.trKeyPlain;
+        c.trKeyPlain.clear();
+        if (!k.empty() && k[0] == L'\x01') k = UnprotectKey(k.substr(1));   // the older single slot
+        while (!k.empty() && iswspace(k.back())) k.pop_back();
+        while (!k.empty() && iswspace(k.front())) k.erase(0, 1);
+        if (k.empty()) return false;
+        c.trKeyMicrosoft = ProtectKey(k);
+        c.trEngine = 3;
+        SecureZeroMemory(&k[0], k.size() * sizeof(wchar_t));
+        Log("Translation key: stored encrypted (Microsoft Translator)");
+        return true;
+    }
+
     void ReloadSettings(bool quiet = false)
     {
         const Config old = g.cfg;
         Config fresh;
         fresh.Load(g.cfgPath);
+        const bool newKey = SecureKey(fresh);
         g.base = fresh;
+        if (newKey) { g.base.Save(g.cfgPath); Notify(L"Translation key saved (encrypted for your Windows account)."); }
         StampSettings();
         if (!g.renderer.LoadShaders(g.shaderPath))
             Notify(L"Shader error (kept the old shaders):\n" + Widen(g.renderer.ShaderError()).substr(0, 200), true);
@@ -1292,19 +1404,20 @@ namespace
         switch (preset)
         {
         case kQuality:
-            g.cfg.depthModel = have(L"v3") ? L"v3" : L"v2large";
-            g.cfg.v3Size = 518; g.cfg.depthMaxRate = 0; g.cfg.renderScale = 1.0f; g.cfg.steps = 48;
+            g.cfg.depthModel = have(L"v3") ? L"v3" : L"zipdepthhd";
+            g.cfg.v3Size = 518; g.cfg.depthMaxRate = 30; g.cfg.renderScale = 1.0f; g.cfg.steps = 48;
             name = L"Quality";
             break;
         case kBalanced:
-            // ZipDepth HD, the default model: sharp edges, cheap enough to run on every frame (in the release zip).
-            g.cfg.depthModel = have(L"zipdepthhd") ? L"zipdepthhd" : have(L"v3") ? L"v3" : L"v2base";
-            g.cfg.v3Size = 364; g.cfg.depthMaxRate = 0; g.cfg.renderScale = 1.0f; g.cfg.steps = 32;   // depth every frame
+            // ZipDepth Sharp details (ZipDepth HD tuned for fine detail: strands, thin edges), cheap
+            // enough to run often; ZipDepth HD if it isn't downloaded.
+            g.cfg.depthModel = have(L"zipdepthsharp") ? L"zipdepthsharp" : have(L"zipdepthhd") ? L"zipdepthhd" : have(L"v3") ? L"v3" : L"v2";
+            g.cfg.v3Size = 364; g.cfg.depthMaxRate = 30; g.cfg.renderScale = 1.0f; g.cfg.steps = 32;   // depth up to 30 times a second
             name = L"Balanced";
             break;
         default:
             // Plain ZipDepth (672x384): the smallest, fastest model that keeps sharp edges.
-            g.cfg.depthModel = have(L"zipdepth") ? L"zipdepth" : have(L"yolo26n") ? L"yolo26n" : have(L"v3small") ? L"v3small" : L"v2";
+            g.cfg.depthModel = have(L"zipdepth") ? L"zipdepth" : have(L"zipdepthhd") ? L"zipdepthhd" : L"v2";
             g.cfg.depthMaxRate = 30; g.cfg.renderScale = 0.75f; g.cfg.steps = 24;
             name = L"Performance";
             break;
@@ -1396,6 +1509,1131 @@ namespace
 
     // Tools menu or Ctrl+Alt+C: training frames on/off (two tones = on, one = off,
     // since notifications don't show over fullscreen games).
+    void ToggleTvMenu()
+    {
+        if (g.tv.Visible()) { g.tv.Hide(); return; }
+        auto cmd = [](UINT id) { SendMessageW(g.hwnd, WM_COMMAND, id, 0); };
+        auto apply = [](const std::function<void()>& fn) { const Config old = g.cfg; fn(); SaveSettings(); SettingsChanged(old); };
+        auto onOff = [](bool b) { return std::wstring(b ? L"ON" : L"OFF"); };
+        auto num = [](const wchar_t* fmt, double v) { wchar_t b[32]; swprintf(b, 32, fmt, v); return std::wstring(b); };
+        using F = std::function<float()>;
+        std::vector<TvPage> pages;
+        // The last line of every page: back to the defaults for that page's settings
+        // (Enter or Right; Left does nothing, so it can't happen by accident).
+        auto resetItem = [=](const wchar_t* what, std::function<void(const Config&)> fn) {
+            return TvItem{ L"\u521d\u671f\u5316 Reset page", [] { return std::wstring(L"ENTER"); }, nullptr,
+                [=](int d) {
+                    if (d <= 0) return;
+                    const Config def;
+                    apply([&] { fn(def); });
+                    Tones(2);
+                    Log("TV menu: %s back to defaults", Narrow(what).c_str());
+                } };
+        };
+
+        pages.push_back({ L"\u7acb\u4f53\u8abf\u6574", L"3D ADJUST", {
+            { L"3D / 2D", [] { return std::wstring(g.cfg.mode2d ? L"2D" : L"3D"); }, nullptr, [](int) { Toggle2D(); } },
+            { L"Depth", [=] { return num(L"%.2f%%", g.cfg.strength * 100.0); }, F([] { return g.cfg.strength / 0.05f; }),
+              [=](int d) { apply([d] { g.cfg.strength = std::clamp(g.cfg.strength + d * 0.0005f, 0.0f, 0.05f); }); } },
+            { L"Pop-out", [=] { return num(L"%.0f%%", (1.0 - g.cfg.convergence) * 100.0); }, F([] { return 1.0f - g.cfg.convergence; }),
+              [=](int d) { apply([d] { g.cfg.convergence = std::clamp(g.cfg.convergence - d * 0.02f, 0.0f, 1.0f); }); } },
+            { L"Dominant eye", [] { return std::wstring(g.cfg.dominantEye == 1 ? L"LEFT" : g.cfg.dominantEye == 2 ? L"RIGHT" : L"NONE"); }, nullptr,
+              [=](int d) { cmd(ID_DOM_FIRST + (UINT)((g.cfg.dominantEye + d + 3) % 3)); } },
+            { L"Other eye share", [=] { return num(L"%.0f%%", g.cfg.dominance * 100.0); }, F([] { return (g.cfg.dominance - 0.5f) / 0.5f; }),
+              [=](int d) { apply([d] { g.cfg.dominance = std::clamp(g.cfg.dominance + d * 0.05f, 0.5f, 1.0f); }); } },
+            { L"Auto pop-out", [=] { return onOff(g.cfg.autoConvergence); }, nullptr, [=](int) { cmd(ID_AUTO_CONV); } },
+            { L"Swap eyes", [=] { return onOff(g.cfg.swapEyes); }, nullptr, [](int) { g.cfg.swapEyes = !g.cfg.swapEyes; SaveSettings(); } },
+            resetItem(L"3D adjust", [](const Config& d) {
+                g.cfg.strength = d.strength; g.cfg.convergence = d.convergence; g.cfg.dominantEye = d.dominantEye;
+                g.cfg.dominance = d.dominance; g.cfg.autoConvergence = d.autoConvergence; g.cfg.swapEyes = d.swapEyes;
+            }),
+        } });
+
+        pages.push_back({ L"\u8f2a\u90ed\u8abf\u6574", L"3D EDGES", {
+            { L"Sharpen", [=] { return num(L"%.2f", g.cfg.shiftSharpen); }, F([] { return g.cfg.shiftSharpen; }),
+              [=](int d) { apply([d] { g.cfg.shiftSharpen = std::clamp(g.cfg.shiftSharpen + d * 0.05f, 0.0f, 1.0f); }); } },
+            { L"Edge smoothing", [=] { return num(L"%.1f", g.cfg.edgeSmooth); }, F([] { return g.cfg.edgeSmooth / 4.0f; }),
+              [=](int d) { apply([d] { g.cfg.edgeSmooth = std::clamp(g.cfg.edgeSmooth + d * 0.1f, 0.0f, 4.0f); }); } },
+            { L"Edge grow", [=] { return num(L"%.1f", g.cfg.edgeGrow); }, F([] { return g.cfg.edgeGrow / 4.0f; }),
+              [=](int d) { apply([d] { g.cfg.edgeGrow = std::clamp(g.cfg.edgeGrow + d * 0.1f, 0.0f, 4.0f); }); } },
+            { L"Ghost reduction", [=] { return num(L"%.2f", g.cfg.ghostReduce); }, F([] { return g.cfg.ghostReduce; }),
+              [=](int d) { apply([d] { g.cfg.ghostReduce = std::clamp(g.cfg.ghostReduce + d * 0.05f, 0.0f, 1.0f); }); } },
+            { L"Floating window", [=] { return num(L"%.1f%%", g.cfg.edgeFade * 100.0); }, F([] { return g.cfg.edgeFade / 0.1f; }),
+              [=](int d) { apply([d] { g.cfg.edgeFade = std::clamp(g.cfg.edgeFade + d * 0.005f, 0.0f, 0.1f); }); } },
+            resetItem(L"3D edges", [](const Config& d) {
+                g.cfg.shiftSharpen = d.shiftSharpen; g.cfg.edgeSmooth = d.edgeSmooth; g.cfg.edgeGrow = d.edgeGrow;
+                g.cfg.ghostReduce = d.ghostReduce; g.cfg.edgeFade = d.edgeFade;
+            }),
+        } });
+
+        // TV picture settings. Changing any value makes the picture mode Custom.
+        static const wchar_t* kPicModes[5] = { L"STANDARD", L"VIVID", L"CINEMA", L"GAME", L"CUSTOM" };
+        static const wchar_t* kTemps[4] = { L"COOL", L"NORMAL", L"WARM 1", L"WARM 2" };
+        static const wchar_t* kLowHigh[4] = { L"OFF", L"LOW", L"MEDIUM", L"HIGH" };
+        auto picInt = [=](const wchar_t* name, int Config::* field) {
+            return TvItem{ name, [field] { const int v = g.cfg.*field; return (v > 0 ? L"+" : L"") + std::to_wstring(v); },
+                [field] { return (g.cfg.*field + 50) / 100.0f; },
+                [=](int d) { apply([=] { g.cfg.*field = std::clamp(g.cfg.*field + d * 2, -50, 50); g.cfg.picMode = 4; }); } };
+        };
+        pages.push_back({ L"\u753b\u8cea\u8abf\u6574", L"PICTURE", {
+            { L"Picture mode", [] { return std::wstring(kPicModes[std::clamp(g.cfg.picMode, 0, 4)]); }, nullptr,
+              [=](int d) { cmd(ID_PIC_MODE_FIRST + (UINT)((g.cfg.picMode + d + 5) % 5)); } },
+            picInt(L"Brightness", &Config::picBrightness),
+            picInt(L"Contrast", &Config::picContrast),
+            picInt(L"Colour", &Config::picColour),
+            picInt(L"Tint", &Config::picTint),
+            picInt(L"Sharpness", &Config::picSharpness),
+            resetItem(L"picture", [](const Config&) { g.cfg.ApplyPicMode(0); }),
+        } });
+        pages.push_back({ L"\u753b\u8cea\u8a73\u7d30", L"ADVANCED", {
+            { L"Colour temp", [] { return std::wstring(kTemps[std::clamp(g.cfg.picTemp, 0, 3)]); }, nullptr,
+              [=](int d) { apply([d] { g.cfg.picTemp = std::clamp(g.cfg.picTemp + d, 0, 3); g.cfg.picMode = 4; }); } },
+            { L"Gamma", [] { const int v = g.cfg.picGamma; return (v > 0 ? L"+" : L"") + std::to_wstring(v); },
+              F([] { return (g.cfg.picGamma + 3) / 6.0f; }),
+              [=](int d) { apply([d] { g.cfg.picGamma = std::clamp(g.cfg.picGamma + d, -3, 3); g.cfg.picMode = 4; }); } },
+            { L"Black boost", [] { return std::wstring(kLowHigh[std::clamp(g.cfg.picBlack, 0, 2) == 2 ? 3 : g.cfg.picBlack]); }, nullptr,
+              [=](int d) { apply([d] { g.cfg.picBlack = std::clamp(g.cfg.picBlack + d, 0, 2); g.cfg.picMode = 4; }); } },
+            { L"Noise reduction", [] { return std::wstring(kLowHigh[std::clamp(g.cfg.picNr, 0, 3)]); }, nullptr,
+              [=](int d) { apply([d] { g.cfg.picNr = std::clamp(g.cfg.picNr + d, 0, 3); g.cfg.picMode = 4; }); } },
+            { L"Demo split", [=] { return onOff(g.cfg.picDemo); }, nullptr,
+              [](int) { g.cfg.picDemo = !g.cfg.picDemo; Log("TV picture demo split %s", g.cfg.picDemo ? "on" : "off"); } },
+            resetItem(L"advanced picture", [](const Config& d) {
+                g.cfg.picTemp = d.picTemp; g.cfg.picGamma = d.picGamma; g.cfg.picBlack = d.picBlack; g.cfg.picNr = d.picNr;
+                g.cfg.picDemo = false;
+                g.cfg.picMode = g.cfg.picBrightness || g.cfg.picContrast || g.cfg.picColour || g.cfg.picTint || g.cfg.picSharpness ? 4 : 0;
+            }),
+        } });
+
+        // Sound: Windows' own volume, mute and balance, the 3D program's own volume, and the
+        // effects (through Equalizer APO). The same for every game.
+        auto snd = [](const std::function<void(Config&)>& fn, bool custom) {
+            fn(g.cfg);
+            if (custom) g.cfg.sndMode = 4;
+            g.base.sndMode = g.cfg.sndMode; g.base.sndBass = g.cfg.sndBass; g.base.sndTreble = g.cfg.sndTreble;
+            g.base.sndVoice = g.cfg.sndVoice; g.base.sndWidth = g.cfg.sndWidth; g.base.sndLoudness = g.cfg.sndLoudness;
+            SaveSettings();
+            Audio::ApplyEffects(g.cfg);
+        };
+        auto targetPid = [] { DWORD pid = 0; if (g.active && g.target) GetWindowThreadProcessId(g.target, &pid); return pid; };
+        static const wchar_t* kSndModes[5] = { L"STANDARD", L"MUSIC", L"MOVIE", L"VOICE", L"CUSTOM" };
+        static const wchar_t* kOffLowHigh[3] = { L"OFF", L"LOW", L"HIGH" };
+        static const wchar_t* kWidths[3] = { L"OFF", L"WIDE", L"WIDER" };
+        auto signedNum = [](int v) { return (v > 0 ? L"+" : L"") + std::to_wstring(v); };
+        {
+            TvPage sound{ L"\u97f3\u58f0", L"SOUND", {
+                { L"Volume", [] { const float v = Audio::Volume(); return v < 0 ? std::wstring(L"-") : std::to_wstring((int)std::lround(v * 100)); },
+                  F([] { return std::max(0.0f, Audio::Volume()); }),
+                  [](int d) { const float v = Audio::Volume(); if (v >= 0) Audio::SetVolume(v + d * 0.02f); } },
+                { L"Mute", [=] { return onOff(Audio::Muted()); }, nullptr, [](int) { Audio::SetMuted(!Audio::Muted()); } },
+                { L"Balance", [] {
+                      const int b = (int)std::lround(Audio::Balance() * 10);
+                      return b == 0 ? std::wstring(L"CENTRE") : (b < 0 ? L"L " : L"R ") + std::to_wstring(std::abs(b)); },
+                  F([] { return (Audio::Balance() + 1.0f) * 0.5f; }),
+                  [](int d) { Audio::SetBalance(std::round(Audio::Balance() * 10 + d) / 10.0f); } },
+                { L"Game volume", [=] { const float v = Audio::AppVolume(targetPid()); return v < 0 ? std::wstring(L"NO SOUND") : std::to_wstring((int)std::lround(v * 100)); },
+                  F([=] { return std::max(0.0f, Audio::AppVolume(targetPid())); }),
+                  [=](int d) { const DWORD pid = targetPid(); const float v = Audio::AppVolume(pid); if (v >= 0) Audio::SetAppVolume(pid, v + d * 0.02f); } },
+                { L"Sound mode", [] { return std::wstring(kSndModes[std::clamp(g.cfg.sndMode, 0, 4)]); }, nullptr,
+                  [=](int d) { snd([d](Config& c) { c.ApplySndMode((c.sndMode + d + 5) % 5); }, false); } },
+                { L"Bass", [=] { return signedNum(g.cfg.sndBass); }, F([] { return (g.cfg.sndBass + 10) / 20.0f; }),
+                  [=](int d) { snd([d](Config& c) { c.sndBass = std::clamp(c.sndBass + d, -10, 10); }, true); } },
+                { L"Treble", [=] { return signedNum(g.cfg.sndTreble); }, F([] { return (g.cfg.sndTreble + 10) / 20.0f; }),
+                  [=](int d) { snd([d](Config& c) { c.sndTreble = std::clamp(c.sndTreble + d, -10, 10); }, true); } },
+                resetItem(L"sound", [=](const Config&) { Audio::SetBalance(0.0f); snd([](Config& c) { c.ApplySndMode(0); }, false); }),
+            } };
+            sound.live = true;   // the volume can change elsewhere too
+            pages.push_back(std::move(sound));
+        }
+        {
+            TvPage sound2{ L"\u97f3\u58f0\u8a73\u7d30", L"SOUND+", {
+                { L"Clear voice", [] { return std::wstring(kOffLowHigh[std::clamp(g.cfg.sndVoice, 0, 2)]); }, nullptr,
+                  [=](int d) { snd([d](Config& c) { c.sndVoice = std::clamp(c.sndVoice + d, 0, 2); }, true); } },
+                { L"Surround width", [] { return std::wstring(kWidths[std::clamp(g.cfg.sndWidth, 0, 2)]); }, nullptr,
+                  [=](int d) { snd([d](Config& c) { c.sndWidth = std::clamp(c.sndWidth + d, 0, 2); }, true); } },
+                { L"Loudness", [=] { return onOff(g.cfg.sndLoudness); }, nullptr,
+                  [=](int) { snd([](Config& c) { c.sndLoudness = !c.sndLoudness; }, true); } },
+                // Enter: not installed, the official download page (with the steps); installed, its Device Selector.
+                { L"Sound processor", [] {
+                      const int s = Audio::ProcessorState();
+                      return std::wstring(s == 0 ? L"READY" : s == 1 ? L"INSTALL: ENTER" : L"NO ACCESS"); }, nullptr,
+                  [=](int d) {
+                      if (d <= 0) return;
+                      if (Audio::OpenProcessorSetup())
+                          Notify(L"Equalizer APO's Device Selector: tick the speakers or headphones you use, then restart the PC if it asks.");
+                      else
+                          Notify(L"Equalizer APO (free): download it from the page that just opened and run the installer. "
+                                 L"At the end, tick the speakers or headphones you use and restart the PC. "
+                                 L"The TV menu then shows READY and bass, treble and the effects work.");
+                      Audio::ApplyEffects(g.cfg);   // (if it's there now, write the settings)
+                  } },
+                resetItem(L"sound effects", [=](const Config& d) {
+                    snd([&d](Config& c) { c.sndVoice = d.sndVoice; c.sndWidth = d.sndWidth; c.sndLoudness = d.sndLoudness;
+                                          c.sndMode = c.sndBass || c.sndTreble ? 4 : 0; }, false); }),
+            } };
+            sound2.live = true;
+            pages.push_back(std::move(sound2));
+        }
+
+        // Live translation.
+        {
+            auto trSave = [](const std::function<void(Config&)>& fn) {
+                fn(g.cfg);
+                g.base.trTarget = g.cfg.trTarget; g.base.trEngine = g.cfg.trEngine; g.base.trArea = g.cfg.trArea;
+                g.base.trKeyMicrosoft = g.cfg.trKeyMicrosoft; g.base.trMsRegion = g.cfg.trMsRegion;
+                g.base.trSource = g.cfg.trSource; g.base.trCaption = g.cfg.trCaption; g.base.trReader = g.cfg.trReader; g.base.trPixel = g.cfg.trPixel;
+                SaveSettings();
+                ApplyTranslator();
+                g.live.ClearError();
+            };
+            static const wchar_t* kMsRegions[] = { L"", L"australiaeast", L"eastasia", L"southeastasia", L"japaneast", L"koreacentral",
+                                                    L"eastus", L"westus2", L"westeurope", L"northeurope", L"uksouth", L"centralindia" };
+            constexpr int kMsRegionCount = (int)(sizeof(kMsRegions) / sizeof(kMsRegions[0]));
+            TvPage tp{ L"\u7ffb\u8a33", L"TRANSLATE", {
+                { L"Live translation", [=] { return onOff(g.cfg.trEnabled); }, nullptr, [](int) { ToggleTranslate(); } },
+                // The translator: Google's free web translator (no key, limited at times), or Microsoft
+                // Translator with your own key (Azure's free tier: 2 million characters a month), which
+                // falls back to Google if it can't.
+                { L"Translator", [] { return std::wstring(g.cfg.trEngine == 3 ? L"MICROSOFT" : g.cfg.trEngine == 1 ? L"OFFLINE" : L"GOOGLE"); }, nullptr,
+                  [=](int d) {
+                      // Google, Offline, Microsoft (and round).
+                      static const int order[3] = { 2, 1, 3 };
+                      int cur = 0;
+                      for (int i = 0; i < 3; ++i) if (order[i] == g.cfg.trEngine) cur = i;
+                      const int next = order[(cur + (d < 0 ? 2 : 1)) % 3];
+                      if (next == 3 && g.cfg.trKeyMicrosoft.empty())
+                          Notify(L"Microsoft Translator needs your own key (free from Azure: a Translator resource on the free F0 tier). "
+                                 L"Copy the key, then press Enter on Microsoft key.");
+                      if (next == 1 && !OfflineTranslatorInstalled())
+                          Notify(L"The offline translator isn't downloaded yet: press Enter on Offline translator.");
+                      trSave([next](Config& c) { c.trEngine = next; });
+                  } },
+                // Opus-MT on this PC (Enter downloads it): no limits; Google uses it while it's limiting requests.
+                { L"Offline translator", [] { return std::wstring(OfflineTranslatorInstalled() ? L"READY" : L"DOWNLOAD"); }, nullptr,
+                  [](int d) { if (d > 0) OfferOfflineTranslatorDownload(); } },
+                // Enter: the key copied to the clipboard is stored (encrypted for your Windows account).
+                { L"Microsoft key", [] { return std::wstring(g.cfg.trKeyMicrosoft.empty() ? L"PASTE (ENTER)" : L"SET"); }, nullptr,
+                  [=](int d) {
+                      if (d <= 0) return;
+                      std::wstring k;
+                      if (OpenClipboard(g.hwnd))
+                      {
+                          if (HANDLE h = GetClipboardData(CF_UNICODETEXT))
+                              if (const wchar_t* p = static_cast<const wchar_t*>(GlobalLock(h))) { k = p; GlobalUnlock(h); }
+                          CloseClipboard();
+                      }
+                      while (!k.empty() && iswspace(k.back())) k.pop_back();
+                      while (!k.empty() && iswspace(k.front())) k.erase(0, 1);
+                      bool ok = k.size() >= 32 && k.size() <= 128;
+                      for (wchar_t c : k) ok = ok && iswalnum(c);
+                      if (!ok) { Notify(L"No key on the clipboard. Copy your Microsoft Translator key (Azure portal: your Translator resource, Keys and Endpoint), then press Enter here.", true); return; }
+                      const std::wstring stored = ProtectKey(k);
+                      SecureZeroMemory(&k[0], k.size() * sizeof(wchar_t));
+                      trSave([&stored](Config& c) { c.trKeyMicrosoft = stored; c.trEngine = 3; });
+                      Log("Translation key: stored encrypted (Microsoft Translator)");
+                      Notify(L"Microsoft Translator key saved (encrypted for your Windows account). Set Microsoft region to your resource's region.");
+                  } },
+                // The Azure resource's region (Keys and Endpoint shows it), or GLOBAL.
+                { L"Microsoft region", [] { std::wstring r = g.cfg.trMsRegion.empty() ? std::wstring(L"GLOBAL") : g.cfg.trMsRegion;
+                                                  for (wchar_t& c : r) c = (wchar_t)towupper(c);
+                                                  return r; }, nullptr,
+                  [=](int d) {
+                      int cur = 0;
+                      for (int i = 0; i < kMsRegionCount; ++i) if (g.cfg.trMsRegion == kMsRegions[i]) cur = i;
+                      cur = (cur + d + kMsRegionCount) % kMsRegionCount;
+                      trSave([cur](Config& c) { c.trMsRegion = kMsRegions[cur]; });
+                  } },
+                // Japanese to English, all on this PC: the offline reader and translator (or Windows' reader).
+                { L"Reader", [] { return std::wstring(g.cfg.trReader == 1 ? L"WINDOWS" : L"OFFLINE"); }, nullptr,
+                  [=](int) { trSave([](Config& c) { c.trReader = c.trReader == 1 ? 0 : 1; }); } },
+                { L"Read from", [] { return std::wstring(g.cfg.trArea == 1 ? L"BOTTOM" : L"WHOLE SCREEN"); }, nullptr,
+                  [=](int) { trSave([](Config& c) { c.trArea = 1 - c.trArea; }); } },
+                { L"Caption", [] { return std::wstring(g.cfg.trCaption == 1 ? L"BOTTOM" : g.cfg.trCaption == 2 ? L"TOP" : L"UNDER TEXT"); }, nullptr,
+                  [=](int d) { trSave([d](Config& c) { c.trCaption = (c.trCaption + d + 3) % 3; }); } },
+                // Learning Japanese: furigana and romaji with each translation; the words on screen one by one.
+                { L"Learning mode", [=] { return onOff(g.cfg.trLearn); }, nullptr, [](int) { ToggleLearn(); } },
+                { L"Word breakdown", [] { return std::wstring(L"ENTER"); }, nullptr,
+                  [](int d) { if (d > 0) PostMessageW(g.hwnd, WM_HOTKEY, HK_WORDS, 0); } },
+                // Translate just one area (drag a box round it), or the whole screen again.
+                { L"Area", [] { return std::wstring(g.live.HasRegion() ? L"PICKED" : L"WHOLE SCREEN"); }, nullptr,
+                  [](int d) { if (d > 0) PostMessageW(g.hwnd, WM_HOTKEY, HK_AREA, 0); } },
+                // The reader upgrade (Enter downloads it): a better Japanese reader (PP-OCRv6) and the
+                // Korean reader, after which Korean screens are read as Korean by themselves.
+                { L"Reader upgrade", [] { return std::wstring(LiveTranslate::KoreanInstalled() ? L"READY" : L"DOWNLOAD"); }, nullptr,
+                  [](int d) { if (d > 0) OfferKoreanDownload(); } },
+                // Status. NOT INSTALLED: Enter downloads the offline reader and translator. A missing
+                // Windows reader (Reader: WINDOWS): Enter installs it (asks for admin).
+                { L"Status", [] { return TranslationStatus(); }, nullptr,
+                  [](int d) {
+                      if (d <= 0) return;
+                      const std::wstring st = TranslationStatus();
+                      if (st == L"NOT INSTALLED") { OfferTranslatorDownload(); return; }
+                      if (st.find(L"READER") == std::wstring::npos || g.cfg.trReader != 1) return;
+                      if (g.live.InstallReader(g.cfg))
+                          Notify(L"Installing Windows' text recognition for Japanese (Windows asked for permission). "
+                                 L"It takes a minute; the status changes by itself.");
+                      else
+                          Notify(L"Couldn't start the install. In Windows Settings > Time & language > Language & region, add Japanese.", true);
+                  } },
+                resetItem(L"translation", [=](const Config& d) {
+                    trSave([&d](Config& c) { c.trArea = d.trArea; c.trCaption = d.trCaption; c.trReader = d.trReader; c.trPixel = d.trPixel; });
+                    if (g.cfg.trEnabled) ToggleTranslate();
+                }),
+            } };
+            tp.live = true;
+            pages.push_back(std::move(tp));
+        }
+
+        // Karaoke, for sing-along videos (YouTube and the like): the mic through the speakers with an
+        // echo, the video's own on-screen lyrics with furigana, romaji and English, and each song's
+        // mic, echo and music volume remembered.
+        {
+            auto karSave = [](const std::function<void(Config&)>& fn) {
+                fn(g.cfg);
+                g.base.karMicVolume = g.cfg.karMicVolume; g.base.karEcho = g.cfg.karEcho; g.base.karRemember = g.cfg.karRemember; g.base.karLang = g.cfg.karLang; g.base.karLearn = g.cfg.karLearn; g.base.karTranslate = g.cfg.karTranslate;
+                SaveSettings();
+                g.mic.SetVolume(g.cfg.karMicVolume);
+                g.mic.SetEcho(g.cfg.karEcho);
+                KaraokeRemember();
+            };
+            static const wchar_t* kEchoes[] = { L"OFF", L"ROOM", L"KARAOKE", L"HALL" };
+            TvPage kp{ L"\u30ab\u30e9\u30aa\u30b1", L"KARAOKE", {
+                // Lyrics: live translation set up for sing-along videos (reads the lower part of the
+                // picture; the translation under each line of the lyrics).
+                { L"Lyrics", [=] { return onOff(g.karaoke); }, nullptr, [](int) { ToggleKaraoke(); } },
+                // Where the lyrics come from: the video's own on-screen lyrics, or LRCLIB's timed lyrics
+                // for the song Windows' media controls say is playing (any video, music videos too).
+                { L"Lyrics from", [] { return std::wstring(g.cfg.karSource == 1 ? L"ONLINE + FILES" : L"ON SCREEN"); }, nullptr,
+                  [=](int) {
+                      const bool on = g.karaoke;
+                      if (on) ToggleKaraoke();
+                      karSave([](Config& c) { c.karSource = 1 - c.karSource; });
+                      if (on) ToggleKaraoke();
+                  } },
+                { L"Lyrics found", [] {
+                      if (g.cfg.karSource != 1) return std::wstring(L"-");
+                      if (!g.karaoke) return std::wstring(L"LYRICS OFF");
+                      return g.lyrics.Status(); }, nullptr, nullptr },
+                // Another person's timings for the same song (LRCLIB often has several).
+                { L"Lyrics version", [] { return g.karaoke && g.karOnline ? g.lyrics.Version() : std::wstring(L"-"); }, nullptr,
+                  [](int d) { if (g.karaoke && g.karOnline) { g.lyrics.NextVersion(d); g.karShown.clear(); } } },
+                // Early or late: LRCLIB's timings are for the song itself; a music video's intro moves them.
+                { L"Lyrics timing", [=] { return num(L"%+.2f s", g.karOffset); }, nullptr,
+                  [](int d) { g.karOffset = std::clamp(g.karOffset + d * 0.25f, -30.0f, 30.0f); g.karShown.clear(); KaraokeRemember(); } },
+                // The songs' language: Japanese (readings on the lyrics, English under them) or English
+                // (each line in Japanese, with readings and romaji).
+                { L"Song language", [] { return std::wstring(g.cfg.karLang == 1 ? L"ENGLISH" : L"JAPANESE"); }, nullptr,
+                  [=](int) {
+                      karSave([](Config& c) { c.karLang = 1 - c.karLang; });
+                      if (g.karaoke && g.karOnline) g.lyrics.Start(&g.live.Study(), g.cfg.karLang, g.cfg.karLearn, g.cfg.karTranslate);
+                      else if (g.karaoke) { KaraokeLanguage(); g.live.Stop(g.caption, false); }
+                  } },
+                { L"Mic", [] { return std::wstring(g.mic.Running() ? L"ON" : L"OFF"); },
+                  F([] { return g.mic.Running() ? g.mic.Level() : 0.0f; }), [](int) { ToggleMic(); } },
+                { L"Mic volume", [=] { return std::to_wstring((int)std::lround(g.cfg.karMicVolume * 100)); },
+                  F([] { return g.cfg.karMicVolume / 1.5f; }),
+                  [=](int d) { karSave([d](Config& c) { c.karMicVolume = std::clamp(c.karMicVolume + d * 0.05f, 0.0f, 1.5f); }); } },
+                { L"Echo", [] { return std::wstring(kEchoes[std::clamp(g.cfg.karEcho, 0, 3)]); }, nullptr,
+                  [=](int d) { karSave([d](Config& c) { c.karEcho = (c.karEcho + d + 4) % 4; }); } },
+                // Online lyrics: each line translated too, or just the song's own words.
+                { L"Translation", [=] {
+                      if (g.cfg.karSource != 1) return std::wstring(g.cfg.karLang == 1 ? L"JAPANESE" : L"ENGLISH");
+                      return g.cfg.karTranslate ? std::wstring(g.cfg.karLang == 1 ? L"JAPANESE" : L"ENGLISH") : std::wstring(L"OFF"); }, nullptr,
+                  [=](int) {
+                      if (g.cfg.karSource != 1) { Notify(L"Lyrics read off the screen are always translated (that's what they're for). Translation OFF is for online lyrics."); return; }
+                      karSave([](Config& c) { c.karTranslate = !c.karTranslate; });
+                      if (g.karaoke && g.karOnline) { g.lyrics.Start(&g.live.Study(), g.cfg.karLang, g.cfg.karLearn, g.cfg.karTranslate); g.karShown.clear(); }
+                  } },
+                // Readings with the lyrics: furigana and romaji for Japanese, romaja for Korean (online lyrics).
+                { L"Readings", [=] { return onOff(g.cfg.karLearn); }, nullptr,
+                  [=](int) {
+                      karSave([](Config& c) { c.karLearn = !c.karLearn; });
+                      if (g.karaoke && g.karOnline) g.lyrics.Start(&g.live.Study(), g.cfg.karLang, g.cfg.karLearn, g.cfg.karTranslate);
+                      else if (g.karaoke) { KaraokeLanguage(); g.live.Stop(g.caption, false); }
+                  } },
+                // The song's own volume (the browser's or player's sound), so the mic sits on top.
+                { L"Music volume", [] { const float v = MusicVolume(); return v < 0 ? std::wstring(L"NO SOUND") : std::to_wstring((int)std::lround(v * 100)); },
+                  F([] { return std::max(0.0f, MusicVolume()); }),
+                  [](int d) { const float v = MusicVolume(); if (v >= 0) { SetMusicVolume(v + d * 0.02f); KaraokeRemember(); } } },
+                { L"Remember songs", [=] { return onOff(g.cfg.karRemember); }, nullptr,
+                  [=](int) { karSave([](Config& c) { c.karRemember = !c.karRemember; }); } },
+                { L"Song", [] {
+                      std::wstring t = g.karaoke && g.karOnline && !g.lyrics.Song().empty() ? g.lyrics.Song()
+                                     : g.karSong.empty() ? std::wstring(L"-") : g.karSong;
+                      if (t.size() > 24) t = t.substr(0, 23) + L"\u2026";
+                      return t; }, nullptr, nullptr },
+                resetItem(L"karaoke", [=](const Config& d) {
+                    karSave([&d](Config& c) { c.karMicVolume = d.karMicVolume; c.karEcho = d.karEcho; c.karRemember = d.karRemember; c.karLang = d.karLang; c.karLearn = d.karLearn; c.karTranslate = d.karTranslate; });
+                    g.karOffset = 0.0f;
+                    if (g.karaoke && g.karOnline) g.lyrics.Start(&g.live.Study(), g.cfg.karLang, g.cfg.karLearn, g.cfg.karTranslate);
+                    else if (g.karaoke) { KaraokeLanguage(); g.live.Stop(g.caption, false); } }),
+            } };
+            kp.live = true;   // (the mic meter and the song)
+            pages.push_back(std::move(kp));
+        }
+
+        pages.push_back({ L"\u753b\u8cea\u88dc\u6b63", L"EXTRAS", {
+            { L"Motion comp", [=] { return onOff(g.cfg.motionComp); }, nullptr, [=](int) { cmd(ID_MOTION_COMP); } },
+            { L"Steady edges", [=] { return onOff(g.cfg.steadyEdges); }, nullptr, [=](int) { cmd(ID_STEADY); } },
+            { L"Soft hair edges", [=] { return onOff(g.cfg.softEdges); }, nullptr, [=](int) { cmd(ID_SOFT_EDGES); } },
+            { L"AI gap fill", [=] { return onOff(g.cfg.aiGapFill); }, nullptr, [=](int) { cmd(ID_AI_GAP); } },
+            { L"Fill gaps", [=] { return onOff(g.cfg.gapFill > 0.0f); }, nullptr, [=](int) { cmd(ID_GAP_FILL); } },
+            { L"Real-world depth", [=] { return onOff(g.cfg.realDepth); }, nullptr, [=](int) { cmd(ID_REAL_DEPTH); } },
+            // Back to the default mode (automatic game / video), which sets these as it should for what's on.
+            resetItem(L"extras", [](const Config& d) {
+                g.cfg.mode = d.mode;
+                ApplyModeExtras();
+                g.cfg.aiGapFill = d.aiGapFill; g.cfg.gapFill = d.gapFill;
+            }),
+        } });
+
+        static const wchar_t* kStd[3] = { L"NTSC", L"PAL", L"SECAM" };
+        static const wchar_t* kSig[6] = { L"RGB", L"COMPONENT", L"S-VIDEO", L"COMPOSITE", L"RF AERIAL", L"VHS" };
+        static const wchar_t* kScanN[4] = { L"NONE", L"SOFT", L"MEDIUM", L"HARD" };
+        pages.push_back({ L"\u30a2\u30ca\u30ed\u30b0", L"ANALOGUE", {
+            { L"Filter", [=] { return onOff(g.cfg.analogFilter); }, nullptr,
+              [=](int) { cmd(ID_ANA_STD_FIRST + (g.cfg.analogFilter ? 0u : 1u + (UINT)g.cfg.analogStandard)); } },
+            { L"Standard", [] { return std::wstring(kStd[std::clamp(g.cfg.analogStandard, 0, 2)]); }, nullptr,
+              [=](int d) { cmd(ID_ANA_STD_FIRST + 1 + (UINT)((g.cfg.analogStandard + d + 3) % 3)); } },
+            { L"Colour signal", [] { return std::wstring(kSig[std::clamp(g.cfg.analogSignal, 0, 5)]); }, nullptr,
+              [=](int d) { cmd(ID_ANA_SIG_FIRST + (UINT)((g.cfg.analogSignal + d + 6) % 6)); } },
+            { L"Scanlines", [] { return std::wstring(kScanN[std::clamp(g.cfg.analogScanlines, 0, 3)]); }, nullptr,
+              [=](int d) { cmd(ID_ANA_SCAN_FIRST + (UINT)((g.cfg.analogScanlines + d + 4) % 4)); } },
+            { L"Strength", [=] { return num(L"%.0f%%", g.cfg.analogAmount * 100.0); }, F([] { return g.cfg.analogAmount; }),
+              [=](int d) {
+                  const int k = std::clamp((int)std::lround(g.cfg.analogAmount * 4.0f) - 1 + d, 0, 3);
+                  cmd(ID_ANA_AMT_FIRST + (UINT)k);
+              } },
+            resetItem(L"analogue", [](const Config& d) {
+                g.cfg.analogFilter = d.analogFilter; g.cfg.analogStandard = d.analogStandard; g.cfg.analogSignal = d.analogSignal;
+                g.cfg.analogScanlines = d.analogScanlines; g.cfg.analogAmount = d.analogAmount;
+            }),
+        } });
+
+        pages.push_back({ L"\u6df1\u5ea6\u8a2d\u5b9a", L"DEPTH", {
+            { L"Depth model", [] {
+                  const std::wstring k = Lower(g.cfg.depthModel);
+                  return std::wstring(k == L"v3" ? L"DA3 LARGE" : k == L"v2" ? L"V2 SMALL" : k == L"zipdepth" ? L"ZIPDEPTH"
+                                    : k == L"zipdepthhd" ? L"ZIPDEPTH HD" : k == L"zipdepthsharp" ? L"ZD HD SHARP" : L"OWN MODEL"); }, nullptr,
+              [=](int d) {
+                  // The next downloaded model in the list, either way.
+                  const int n = (int)(sizeof(kModels) / sizeof(kModels[0]));
+                  int cur = 0;
+                  for (int i = 0; i < n; ++i) if (Lower(g.cfg.depthModel) == kModels[i].key) cur = i;
+                  for (int s = 1; s <= n; ++s)
+                  {
+                      const int i = ((cur + d * s) % n + n) % n;
+                      if (FileExists(ModelPath(kModels[i])) || i == (int)kV2Small) { cmd(ID_MODEL_FIRST + (UINT)i); break; }
+                  }
+              } },
+            { L"Depth updates", [] { return g.cfg.depthMaxRate == 0 ? std::wstring(L"EVERY FRAME") : std::to_wstring(g.cfg.depthMaxRate) + L" A SEC"; }, nullptr,
+              [=](int d) {
+                  const int n = (int)(sizeof(kRates) / sizeof(kRates[0]));
+                  int cur = 0;
+                  for (int i = 0; i < n; ++i) if (kRates[i] == g.cfg.depthMaxRate) cur = i;
+                  cmd(ID_RATE_FIRST + (UINT)(((cur + d) % n + n) % n));
+              } },
+            { L"Show depth map", [=] { return onOff(g.showDepth); }, nullptr, [](int) { g.showDepth = !g.showDepth; } },
+            { L"Stats window", [=] { return onOff(g.stats.Visible()); }, nullptr, [](int) { ToggleStats(); } },
+            resetItem(L"depth", [](const Config& d) {
+                g.cfg.depthModel = d.depthModel;
+                Config m = d;
+                m.ApplyMode(g_modeVideo);   // the depth rate follows the mode (30 a second)
+                g.cfg.depthMaxRate = g.cfg.mode == 0 ? d.depthMaxRate : m.depthMaxRate;
+                g.showDepth = false;
+            }),
+        } });
+
+        pages.push_back({ L"\u8868\u793a\u8a2d\u5b9a", L"MENU STYLE", {
+            { L"Skin", [] { return std::wstring(TvSkinShort(g.cfg.tvSkin)); }, nullptr,
+              [=](int d) { cmd(ID_TV_SKIN_FIRST + (UINT)((g.cfg.tvSkin + d + TvSkinCount()) % TvSkinCount())); } },
+            { L"Language", [] { return std::wstring(TvLanguageName(g.cfg.tvLanguage)); }, nullptr,
+              [=](int d) { cmd(ID_TV_LANG_FIRST + (UINT)((g.cfg.tvLanguage + d + TvLanguageCount()) % TvLanguageCount())); } },
+            { L"Position", [] { return std::wstring(g.cfg.tvPosition == 1 ? L"CENTRE" : g.cfg.tvPosition == 2 ? L"RIGHT" : L"LEFT"); }, nullptr,
+              [](int d) { g.cfg.tvPosition = (g.cfg.tvPosition + d + 3) % 3; g.base.tvPosition = g.cfg.tvPosition; SaveSettings();
+                          g.tv.SetStyle(g.cfg.tvPosition, g.cfg.tvGlass, g.cfg.tvSounds); } },
+            { L"Glass", [] { return std::wstring(g.cfg.tvGlass == 0 ? L"LIGHT" : g.cfg.tvGlass == 2 ? L"DARK" : L"MEDIUM"); }, nullptr,
+              [](int d) { g.cfg.tvGlass = std::clamp(g.cfg.tvGlass + d, 0, 2); g.base.tvGlass = g.cfg.tvGlass; SaveSettings();
+                          g.tv.SetStyle(g.cfg.tvPosition, g.cfg.tvGlass, g.cfg.tvSounds); } },
+            { L"Menu sounds", [=] { return onOff(g.cfg.tvSounds); }, nullptr,
+              [](int) { g.cfg.tvSounds = !g.cfg.tvSounds; g.base.tvSounds = g.cfg.tvSounds; SaveSettings();
+                        g.tv.SetStyle(g.cfg.tvPosition, g.cfg.tvGlass, g.cfg.tvSounds); } },
+            resetItem(L"menu style", [](const Config& d) {
+                g.cfg.tvSkin = d.tvSkin; g.base.tvSkin = d.tvSkin; g.cfg.tvPosition = d.tvPosition; g.base.tvPosition = d.tvPosition;
+                g.cfg.tvGlass = d.tvGlass; g.base.tvGlass = d.tvGlass; g.cfg.tvSounds = d.tvSounds; g.base.tvSounds = d.tvSounds;
+                g.cfg.tvLanguage = d.tvLanguage; g.base.tvLanguage = d.tvLanguage;
+                g.tv.SetSkin(d.tvSkin); g.tv.SetStyle(d.tvPosition, d.tvGlass, d.tvSounds); g.tv.SetLanguage(d.tvLanguage);
+            }),
+        } });
+
+        // Information, like a TV's info screen: live, nothing to change.
+        {
+            TvPage info{ L"\u60c5\u5831", L"INFORMATION", {
+                { L"Picture", [] { return std::wstring(!g.active ? L"OFF" : g.cfg.mode2d ? L"2D" : L"3D"); }, nullptr, nullptr },
+                { L"Source", [] {
+                      std::wstring s = g.profile.empty() ? std::wstring(g.active ? L"WINDOW" : L"-") : g.profile;
+                      if (s.size() > 20) s = s.substr(0, 19) + L"\u2026";
+                      return s; }, nullptr, nullptr },
+                { L"Frame rate", [] { wchar_t b[32]; swprintf(b, 32, L"%.0f FPS", g.active ? (double)g.fps : 0.0); return std::wstring(b); }, nullptr, nullptr },
+                { L"Depth model", [] {
+                      std::wstring s = g.modelLabel.empty() ? std::wstring(L"-") : g.modelLabel;
+                      const size_t cut = s.find(L" (");
+                      if (cut != std::wstring::npos) s = s.substr(0, cut);
+                      if (s.size() > 20) s = s.substr(0, 19) + L"\u2026";
+                      return s; }, nullptr, nullptr },
+                { L"Depth time", [] { wchar_t b[32]; swprintf(b, 32, L"%.1f MS", g.active ? g.depth.AverageMs() : 0.0); return std::wstring(b); }, nullptr, nullptr },
+                { L"Eye width", [] { return g.active ? std::to_wstring(g.renderer.EyeWidth()) + L" PX" : std::wstring(L"-"); }, nullptr, nullptr },
+                { L"Mode", [] { return std::wstring(g.cfg.mode == 1 ? L"GAME" : g.cfg.mode == 2 ? L"VIDEO" : g.cfg.mode == 3 ? L"AUTO" : L"CUSTOM"); }, nullptr, nullptr },
+            } };
+            info.live = true;
+            pages.push_back(std::move(info));
+        }
+
+        g.tv.SetSkin(g.cfg.tvSkin);
+        g.tv.SetStyle(g.cfg.tvPosition, g.cfg.tvGlass, g.cfg.tvSounds);
+        g.tv.SetLanguage(g.cfg.tvLanguage);
+        g.tv.Show(GetModuleHandleW(nullptr), g.active ? g.target : nullptr, std::move(pages), [] { Log("TV menu closed"); });
+        Log("TV menu open (arrows: choose and change; PgUp/PgDn or Tab: page; Enter: switch; Esc: close)");
+    }
+
+    // 2D mode on/off (Ctrl+Alt+2, tray, TV menu): no 3D and no depth model, the lens
+    // in 2D; the TV picture settings and filters still apply. Saved with this game's settings.
+    void Toggle2D()
+    {
+        g.cfg.mode2d = !g.cfg.mode2d;
+        SaveSettings();
+        Tones(g.cfg.mode2d ? 1 : 2);   // one tone: 2D, two: 3D
+        Log("%s mode", g.cfg.mode2d ? "2D" : "3D");
+        Notify(g.cfg.mode2d ? (g.active ? L"2D mode: no 3D, full sharpness. The TV picture settings and filters still work (Ctrl+Alt+2 for 3D)."
+                                        : L"2D mode. Start it from the tray menu (Start 2D) or with Ctrl+Alt+3, on the game or video.")
+                            : (g.active ? L"3D mode." : L"3D mode. Start it from the tray menu (Start 3D) or with Ctrl+Alt+3."));
+    }
+
+    // The screen reader for live translation: what's downloaded, from where, and how each file is
+    // checked: PaddleOCR's models (Apache 2.0) from a GitHub release that hosts them as ONNX, and
+    // the Japanese character list from PaddleOCR's own repository. (Google Translate translates.)
+    struct TrFile { const wchar_t* name; const wchar_t* url; unsigned long long size; const char* sha; int group; };
+    // group: 0 the Japanese reader, 1 the Korean reader, 2 the offline translator (each downloaded when asked for).
+    const TrFile kTrFiles[] = {
+        { L"ocr_det.onnx", L"https://github.com/GreatV/oar-ocr/releases/download/v0.3.0/pp-ocrv5_mobile_det.onnx", 4826518,
+          "1eb7b4f7ab657ebd1c66d5f79bca7497f29768a2e3c15e52daecbba1a8e4a039", 0 },
+        { L"ocr_rec_ja.onnx", L"https://github.com/GreatV/oar-ocr/releases/download/v0.3.0/japan_pp-ocrv3_mobile_rec.onnx", 10097703,
+          "da59d4dbb6786a92a3823c32b3f48179d18e29903d61462842aad9eb422a77a1", 0 },
+        { L"ocr_rec_v5.onnx", L"https://github.com/GreatV/oar-ocr/releases/download/v0.3.0/pp-ocrv5_mobile_rec.onnx", 16562373,
+          "243a0f06d826761323e9045e9b113ab2c191c3aa50565585e628300b8eda0224", 0 },
+        { L"ocr_dict_v5.txt", L"https://github.com/GreatV/oar-ocr/releases/download/v0.3.0/ppocrv5_dict.txt", 74012,
+          "d1979e9f794c464c0d2e0b70a7fe14dd978e9dc644c0e71f14158cdf8342af1b", 0 },
+        { L"ocr_dict_ja.txt", L"https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/v2.7.0/ppocr/utils/dict/japan_dict.txt", 17332,
+          "1dcfcb41eec90576a945b3084f22ade11ced506e24f14879245b071698f308e8", 0 },
+        // Korean (TV menu TRANSLATE: Korean reader): PP-OCRv5's Korean recogniser as ONNX (Hugging Face,
+        // a fixed version) and its character list from PaddleOCR's own repository.
+        { L"ocr_rec_ko.onnx", L"https://huggingface.co/monkt/paddleocr-onnx/resolve/7b02d0a30a07ba2b92ad1ff5a8941ae2c633de65/languages/korean/rec.onnx", 13401252,
+          "322f140154c820fcb83c3d24cfe42c9ec70dd1a1834163306a7338136e4f1eaa", 1 },
+        { L"ocr_dict_ko.txt", L"https://raw.githubusercontent.com/PaddlePaddle/PaddleOCR/release/3.1/ppocr/utils/dict/ppocrv5_korean_dict.txt", 47451,
+          "a88071c68c01707489baa79ebe0405b7beb5cca229f4fc94cc3ef992328802d7", 1 },
+        // With it, PP-OCRv6's recogniser (PaddlePaddle's own ONNX, a fixed version; its character list
+        // is in its inference.yml): reads game menus better than v5's.
+        { L"ocr_rec_v6.onnx", L"https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.onnx", 21159378,
+          "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634", 1 },
+        { L"ocr_dict_v6.yml", L"https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.yml", 150579,
+          "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1", 1 },
+        // The offline translator (TV menu TRANSLATE: Offline translator): Opus-MT Japanese and Korean to
+        // English (Helsinki-NLP, Apache 2.0), as quantised ONNX (Xenova), fixed versions on Hugging Face.
+        { L"mt_ja\\encoder.onnx", L"https://huggingface.co/Xenova/opus-mt-ja-en/resolve/1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16/onnx/encoder_model_quantized.onnx", 50705822,
+          "345262b16bcdda1468b0f3380c112b7ce79f731176b4b1d21f6edd5b2ae0d25c", 2 },
+        { L"mt_ja\\decoder.onnx", L"https://huggingface.co/Xenova/opus-mt-ja-en/resolve/1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16/onnx/decoder_model_quantized.onnx", 57631042,
+          "ec639efdbb8dd9a5c458ab3aeeaee34402b21200eb9c24a95a32a16f0bb22d66", 2 },
+        { L"mt_ja\\decoder_past.onnx", L"https://huggingface.co/Xenova/opus-mt-ja-en/resolve/1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16/onnx/decoder_with_past_model_quantized.onnx", 54359578,
+          "f03825137d2888d654777c9011ff043fe8cd213539c62d054054ae8c7fcee70c", 2 },
+        { L"mt_ja\\source.spm", L"https://huggingface.co/Xenova/opus-mt-ja-en/resolve/1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16/source.spm", 781853,
+          "d0b5c3b10b5959f056ff2c86e2f2356129242ff1fc72d3a4a34d6a8c0eee4e57", 2 },
+        { L"mt_ja\\vocab.json", L"https://huggingface.co/Xenova/opus-mt-ja-en/resolve/1a906cfaaf7c8f4193f67f5885c082aa6dbd9d16/vocab.json", 1622775,
+          "a1667b43d021e09c76f385101bd473f20b5691a12cdca7dda43e4a8daff20021", 2 },
+        { L"mt_ko\\encoder.onnx", L"https://huggingface.co/Xenova/opus-mt-ko-en/resolve/d9fa1ac6008242100fecb4fff9b0a5917a1be81f/onnx/encoder_model_quantized.onnx", 52899741,
+          "210e1d2cb5b457cdeeffe288099cc9d1df9f13c35dc3d39fde4ba252af877380", 2 },
+        { L"mt_ko\\decoder.onnx", L"https://huggingface.co/Xenova/opus-mt-ko-en/resolve/d9fa1ac6008242100fecb4fff9b0a5917a1be81f/onnx/decoder_model_quantized.onnx", 59842101,
+          "0c961ea33a62ea84e73c9ec94c0737e65d06b5f73a7d0398b018fbbb7262d929", 2 },
+        { L"mt_ko\\decoder_past.onnx", L"https://huggingface.co/Xenova/opus-mt-ko-en/resolve/d9fa1ac6008242100fecb4fff9b0a5917a1be81f/onnx/decoder_with_past_model_quantized.onnx", 56570637,
+          "196bd1705ae0eac256f1a9ab8c82c243decdad124c5ace67fe073d9e0fc6956e", 2 },
+        { L"mt_ko\\source.spm", L"https://huggingface.co/Xenova/opus-mt-ko-en/resolve/d9fa1ac6008242100fecb4fff9b0a5917a1be81f/source.spm", 841805,
+          "c9496f7c2be9aecb84c751ae9f35a875915dde8e3892f652a5c76811ab2a0f49", 2 },
+        { L"mt_ko\\vocab.json", L"https://huggingface.co/Xenova/opus-mt-ko-en/resolve/d9fa1ac6008242100fecb4fff9b0a5917a1be81f/vocab.json", 1849870,
+          "97197044d4803c664a37f8ca2ced9c3405b8a3df6b262a12da22d990b0d756cd", 2 },
+    };
+    constexpr int kTrFileCount = (int)(sizeof(kTrFiles) / sizeof(kTrFiles[0]));
+
+    bool TrFileThere(const TrFile& f)
+    {
+        const std::wstring dir = LiveTranslate::ModelsDir();
+        return FileExists(dir + L"\\" + f.name);
+    }
+
+    // The TV menu's and tray's status line: downloading, or the translator's own status.
+    std::wstring TranslationStatus()
+    {
+        if (g.trSetupStep >= 0)
+        {
+            wchar_t b[64];
+            int total = 0, done = 0;
+            for (int i = 0; i < kTrFileCount; ++i)
+                if (g.trWant & (1 << kTrFiles[i].group)) { ++total; if (i < g.trSetupStep) ++done; }
+            swprintf_s(b, L"DOWNLOADING %d/%d %d%%", done + 1, total, g.trDownload.Percent());
+            return b;
+        }
+        return g.live.Status(g.cfg);
+    }
+
+    // The next file still missing (or done).
+    void TrSetupNext()
+    {
+        const std::wstring dir = LiveTranslate::ModelsDir();
+        CreateDirectoryW((ExeDir() + L"\\models").c_str(), nullptr);
+        CreateDirectoryW(dir.c_str(), nullptr);
+        CreateDirectoryW((dir + L"\\mt_ja").c_str(), nullptr);
+        CreateDirectoryW((dir + L"\\mt_ko").c_str(), nullptr);
+        for (int i = std::max(0, g.trSetupStep); i < kTrFileCount; ++i)
+        {
+            const TrFile& f = kTrFiles[i];
+            if (TrFileThere(f)) continue;
+            if (!(g.trWant & (1 << f.group))) continue;   // (only the parts asked for)
+            std::string sha = f.sha;
+            unsigned long long size = f.size;
+            g.trSetupStep = i;
+            if (!g.trDownload.Start(dir + L"\\" + f.name, { f.url }, size, sha, g.hwnd, WM_TR_SETUP))
+            {
+                g.trSetupStep = -1;
+                Notify(L"Couldn't start the download.", true);
+            }
+            return;
+        }
+        g.trSetupStep = -1;
+        Log("Screen reader: downloaded");
+        g.live.ReloadReader();
+        const int want = g.trWant;
+        g.trWant = 1;
+        if (want & 4) Notify(L"The offline translator is ready: set Translator to OFFLINE, or leave it on Google and it steps in while Google is limiting requests.");
+        else Notify(LiveTranslate::KoreanInstalled() ? L"The screen reader is ready, Korean included. Turn on live translation: Ctrl+Alt+L."
+                                                     : L"The screen reader is ready. Turn on live translation: Ctrl+Alt+L.");
+        g.tv.Redraw();
+    }
+
+    void OfferTranslatorDownload()
+    {
+        if (g.trSetupStep >= 0) { Notify(L"Already downloading (the TV menu's TRANSLATE page shows progress)."); return; }
+        const int ans = MessageBoxW(g.hwnd,
+            L"Download the screen reader for live translation? About 31 MB, once:\n\n"
+            L"  - PaddleOCR's Japanese text reader (runs on this PC) from GitHub\n\n"
+            L"Each file is checked (SHA-256) and only used if it matches. Google Translate then does the translating.",
+            L"StereoForge - screen reader", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST);
+        if (ans != IDYES) return;
+        g.trWant = 1;
+        g.trSetupStep = 0;
+        Log("Screen reader: downloading");
+        Notify(L"Downloading the screen reader... (TV menu, TRANSLATE: Status shows progress)");
+        TrSetupNext();
+    }
+
+    // The Korean reader (TV menu, TRANSLATE): PP-OCRv5's Korean recogniser, about 13 MB. Once it's
+    // there, the reader switches to Korean by itself when a game's screen is in Korean.
+    void OfferKoreanDownload()
+    {
+        if (LiveTranslate::KoreanInstalled()) { Notify(L"The reader upgrade is ready: the newer Japanese reader, and Korean games read as Korean by themselves."); return; }
+        if (g.trSetupStep >= 0) { Notify(L"Already downloading (the TV menu's TRANSLATE page shows progress)."); return; }
+        const int ans = MessageBoxW(g.hwnd,
+            L"Download the screen reader upgrade for live translation? About 35 MB, once:\n\n"
+            L"  - PaddleOCR's PP-OCRv6 text reader (reads Japanese game menus better), from Hugging Face\n"
+            L"  - PaddleOCR's PP-OCRv5 Korean text reader, from Hugging Face, and its character list from GitHub\n\n"
+            L"All run on this PC. Each file is checked (SHA-256) and only used if it matches. With it, Korean games are read as Korean by themselves.",
+            L"StereoForge - screen reader upgrade", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST);
+        if (ans != IDYES) return;
+        g.trWant = 1 | 2;
+        g.trSetupStep = 0;
+        Log("Screen reader: downloading the Korean reader");
+        Notify(L"Downloading the Korean reader... (TV menu, TRANSLATE: Status shows progress)");
+        TrSetupNext();
+    }
+
+    // The offline translator (TV menu, TRANSLATE): Opus-MT, Japanese and Korean into English, about 340 MB.
+    void OfferOfflineTranslatorDownload()
+    {
+        if (OfflineTranslatorInstalled()) { Notify(L"The offline translator is ready. Translator: OFFLINE uses it always; on Google, it steps in while Google is limiting requests."); return; }
+        if (g.trSetupStep >= 0) { Notify(L"Already downloading (the TV menu's TRANSLATE page shows progress)."); return; }
+        const int ans = MessageBoxW(g.hwnd,
+            L"Download the offline translator? About 340 MB, once:\n\n"
+            L"  - Opus-MT Japanese to English and Korean to English (Helsinki-NLP, Apache 2.0), from Hugging Face\n\n"
+            L"It runs on this PC: no limits, nothing sent anywhere. Its English is simpler than Google's, fine for menus.\n"
+            L"Each file is checked (SHA-256) and only used if it matches.",
+            L"StereoForge - offline translator", MB_YESNO | MB_ICONQUESTION | MB_TOPMOST);
+        if (ans != IDYES) return;
+        g.trWant = 4;
+        g.trSetupStep = 0;
+        Log("Offline translator: downloading");
+        Notify(L"Downloading the offline translator... (TV menu, TRANSLATE: Status shows progress)");
+        TrSetupNext();
+    }
+
+    // A file arrived: on to the next one.
+    void TrSetupDone(bool ok)
+    {
+        if (g.trSetupStep < 0) return;
+        const TrFile& f = kTrFiles[g.trSetupStep];
+        if (!ok)
+        {
+            Log("Screen reader download: %s failed: %s", Narrow(f.name).c_str(), g.trDownload.Error().c_str());
+            Notify(L"The download of " + std::wstring(f.name) + L" failed (" + Widen(g.trDownload.Error()) +
+                   L"). Press Enter on Status again to carry on where it stopped.", true);
+            g.trSetupStep = -1;
+            return;
+        }
+        ++g.trSetupStep;
+        TrSetupNext();
+    }
+
+    // Live translation on/off (Ctrl+Alt+L, tray, TV menu). The same for every game.
+    void ToggleTranslate()
+    {
+        g.cfg.trEnabled = !g.cfg.trEnabled;
+        g.base.trEnabled = g.cfg.trEnabled;
+        SaveSettings();
+        Tones(g.cfg.trEnabled ? 2 : 1);
+        if (!g.cfg.trEnabled) g.live.Stop(g.caption, false);   // (the translator stays loaded a few minutes)
+        Log("Live translation %s", g.cfg.trEnabled ? "on" : "off");
+        if (g.cfg.trEnabled)
+        {
+            const std::wstring st = TranslationStatus();
+            if (st == L"NOT INSTALLED")
+                OfferTranslatorDownload();
+            else if (st.find(L"DOWNLOADING") == 0)
+                Notify(L"The offline translator is still downloading (TV menu, TRANSLATE: Status shows progress).");
+            else if (st.find(L"READER") != std::wstring::npos && g.cfg.trReader == 1)
+                Notify(L"Windows' text recognition for that language isn't installed yet: in the TV menu's TRANSLATE page, "
+                       L"press Enter on Status to install it (free, from Windows; it asks for permission).");
+            else
+                Notify(L"Live translation on: Japanese \u2192 English with Google Translate, shown over the game (Ctrl+Alt+L to stop).");
+        }
+    }
+
+    // Translate just an area (Ctrl+Alt+R): a dim cover over the game, drag a box round the text
+    // (Esc or a right-click cancels). Again: back to the whole screen.
+    struct AreaPick { HWND wnd = nullptr; RECT area{}; POINT a{}, b{}; bool drag = false; } g_pick;
+
+    LRESULT CALLBACK AreaPickProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+    {
+        switch (msg)
+        {
+        case WM_LBUTTONDOWN:
+            g_pick.drag = true;
+            g_pick.a = g_pick.b = POINT{ (short)LOWORD(lp), (short)HIWORD(lp) };
+            SetCapture(h);
+            InvalidateRect(h, nullptr, TRUE);
+            return 0;
+        case WM_MOUSEMOVE:
+            if (g_pick.drag) { g_pick.b = POINT{ (short)LOWORD(lp), (short)HIWORD(lp) }; InvalidateRect(h, nullptr, TRUE); }
+            return 0;
+        case WM_LBUTTONUP:
+        {
+            if (!g_pick.drag) return 0;
+            g_pick.drag = false;
+            ReleaseCapture();
+            const float w = (float)(g_pick.area.right - g_pick.area.left), hh = (float)(g_pick.area.bottom - g_pick.area.top);
+            const int dx = std::abs(g_pick.b.x - g_pick.a.x), dy = std::abs(g_pick.b.y - g_pick.a.y);
+            DestroyWindow(h);
+            g_pick.wnd = nullptr;
+            if (dx < 20 || dy < 12 || w < 1 || hh < 1) { Notify(L"That box was too small; nothing changed."); return 0; }
+            g.live.SetRegion(true, g_pick.a.x / w, g_pick.a.y / hh, g_pick.b.x / w, g_pick.b.y / hh);
+            if (!g.cfg.trEnabled) ToggleTranslate();
+            Log("Translate area: %d,%d - %d,%d", (int)g_pick.a.x, (int)g_pick.a.y, (int)g_pick.b.x, (int)g_pick.b.y);
+            Notify(L"Translating just that area. Ctrl+Alt+R again goes back to the whole screen.");
+            return 0;
+        }
+        case WM_RBUTTONDOWN:
+            DestroyWindow(h);
+            g_pick.wnd = nullptr;
+            return 0;
+        case WM_KEYDOWN:
+            if (wp == VK_ESCAPE) { DestroyWindow(h); g_pick.wnd = nullptr; }
+            return 0;
+        case WM_PAINT:
+        {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(h, &ps);
+            RECT rc;
+            GetClientRect(h, &rc);
+            FillRect(dc, &rc, (HBRUSH)GetStockObject(BLACK_BRUSH));
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(255, 255, 255));
+            HFONT f = CreateFontW(-(int)(rc.bottom / 36), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
+            HGDIOBJ of = SelectObject(dc, f);
+            RECT tr = rc;
+            tr.top = rc.bottom / 20;
+            DrawTextW(dc, L"Drag a box round the text to translate   \u00b7   Esc or right-click cancels", -1, &tr, DT_CENTER | DT_TOP | DT_SINGLELINE);
+            SelectObject(dc, of);
+            DeleteObject(f);
+            if (g_pick.drag)
+            {
+                HPEN pen = CreatePen(PS_SOLID, std::max(2, (int)(rc.bottom / 400)), RGB(255, 210, 110));
+                HGDIOBJ op = SelectObject(dc, pen);
+                HGDIOBJ ob = SelectObject(dc, GetStockObject(WHITE_BRUSH));
+                Rectangle(dc, std::min(g_pick.a.x, g_pick.b.x), std::min(g_pick.a.y, g_pick.b.y), std::max(g_pick.a.x, g_pick.b.x), std::max(g_pick.a.y, g_pick.b.y));
+                SelectObject(dc, ob);
+                SelectObject(dc, op);
+                DeleteObject(pen);
+            }
+            EndPaint(h, &ps);
+            return 0;
+        }
+        case WM_SETCURSOR:
+            SetCursor(LoadCursorW(nullptr, IDC_CROSS));
+            return TRUE;
+        }
+        return DefWindowProcW(h, msg, wp, lp);
+    }
+
+    void TranslateArea()
+    {
+        if (g.live.HasRegion())
+        {
+            g.live.SetRegion(false);
+            Notify(L"Translating the whole screen again.");
+            return;
+        }
+        if (g_pick.wnd) return;
+        if (!g.active || !g.target || !ClientScreenRect(g.target, g_pick.area))
+        {
+            Notify(L"Start 3D (or 2D) on the game first, then pick the area to translate.");
+            return;
+        }
+        static bool registered = false;
+        if (!registered)
+        {
+            WNDCLASSEXW wc{};
+            wc.cbSize = sizeof(wc);
+            wc.lpfnWndProc = AreaPickProc;
+            wc.hInstance = GetModuleHandleW(nullptr);
+            wc.hCursor = LoadCursorW(nullptr, IDC_CROSS);
+            wc.lpszClassName = L"StereoForgeAreaPick";
+            RegisterClassExW(&wc);
+            registered = true;
+        }
+        const RECT& a = g_pick.area;
+        g_pick.drag = false;
+        // (The white box shows through clear-ish: the whole cover is see-through, the box less so.)
+        g_pick.wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"StereoForgeAreaPick", L"StereoForge: pick an area",
+                                     WS_POPUP, a.left, a.top, a.right - a.left, a.bottom - a.top, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!g_pick.wnd) return;
+        SetLayeredWindowAttributes(g_pick.wnd, 0, 110, LWA_ALPHA);
+        ShowWindow(g_pick.wnd, SW_SHOW);
+        SetForegroundWindow(g_pick.wnd);
+        SetFocus(g_pick.wnd);
+    }
+
+    // Learning mode (Ctrl+Alt+J): furigana over the kanji and romaji with each translation.
+    void ToggleLearn()
+    {
+        if (!JapaneseStudy::Installed())
+        {
+            Notify(L"Learning mode's files (the word splitter and dictionary) aren't in models\\translate\\study.", true);
+            return;
+        }
+        g.cfg.trLearn = g.base.trLearn = !g.cfg.trLearn;
+        SaveSettings();
+        Tones(g.cfg.trLearn ? 2 : 1);
+        Log("Learning mode %s", g.cfg.trLearn ? "on" : "off");
+        Notify(g.cfg.trLearn ? L"Learning mode on: furigana and romaji with each translation. Ctrl+Alt+K: the words on screen, one by one."
+                             : L"Learning mode off.");
+        g.tv.Redraw();
+    }
+
+    // Karaoke lyrics on/off: live translation set up for sing-along videos (the lower part of the
+    // picture, learning mode's furigana and romaji, the bar at the top so it doesn't cover the lyrics).
+    // Off puts the translation settings back as they were.
+    // Live translation's settings for karaoke: the lower part of the picture (where lyrics are),
+    // each line's translation under it, learning mode on. Japanese songs: furigana on the lyrics,
+    // romaji and English. English songs: each line in Japanese with its readings and romaji.
+    void KaraokeLanguage()
+    {
+        g.cfg.trArea = 1;
+        g.cfg.trCaption = 0;
+        g.cfg.trLearn = g.cfg.karLearn && JapaneseStudy::Installed();
+        g.cfg.trSource = g.cfg.karLang == 1 ? 1 : 0;
+        g.cfg.trTarget = g.cfg.karLang == 1 ? 1 : 0;
+    }
+
+    void ToggleKaraoke()
+    {
+        if (!g.karaoke)
+        {
+            g.karPrevArea = g.cfg.trArea; g.karPrevCaption = g.cfg.trCaption; g.karPrevLearn = g.cfg.trLearn;
+            g.karPrevSource = g.cfg.trSource; g.karPrevTarget = g.cfg.trTarget; g.karPrevEnabled = g.cfg.trEnabled;
+            g.karaoke = true;
+            g.karOnline = g.cfg.karSource == 1;
+            if (g.karOnline)
+            {
+                // Timed lyrics from LRCLIB for the song Windows' media controls say is playing; live
+                // translation of the screen pauses meanwhile (they'd share the caption).
+                if (g.cfg.trEnabled) { g.live.Stop(g.caption, false); g.cfg.trEnabled = false; }
+                g.karTurnedTrOn = false;
+                g.karShown.clear();
+                g.lyrics.Start(&g.live.Study(), g.cfg.karLang, g.cfg.karLearn, g.cfg.karTranslate);
+                SetTimer(g.hwnd, kLyricsTimer, 100, nullptr);
+                Log("Karaoke lyrics on (LRCLIB)");
+                Notify(L"Karaoke lyrics on: timed lyrics from LRCLIB (lrclib.net) for the song playing. "
+                       L"If they're early or late, change Lyrics timing on the KARAOKE page.");
+            }
+            else
+            {
+                KaraokeLanguage();
+                g.karTurnedTrOn = !g.cfg.trEnabled;
+                if (g.karTurnedTrOn) ToggleTranslate();
+                else g.live.Stop(g.caption, false);   // (read the screen again with the new settings)
+                Log("Karaoke lyrics on (from the screen)");
+                Notify(g.cfg.karLang == 1
+                    ? (g.cfg.trLearn ? L"Karaoke lyrics on (English songs): each line of the video's lyrics in Japanese, with readings and romaji. Mic: TV menu, KARAOKE page."
+                                     : L"Karaoke lyrics on (English songs): each line of the video's lyrics in Japanese. Mic: TV menu, KARAOKE page.")
+                    : (g.cfg.trLearn ? L"Karaoke lyrics on (Japanese songs): furigana on the video's own lyrics, with romaji and English. Mic: TV menu, KARAOKE page."
+                                     : L"Karaoke lyrics on (Japanese songs): English under each line of the lyrics. Mic: TV menu, KARAOKE page."));
+            }
+        }
+        else
+        {
+            g.karaoke = false;
+            if (g.karOnline)
+            {
+                KillTimer(g.hwnd, kLyricsTimer);
+                g.lyrics.Stop();
+                g.caption.Hide();
+                g.karShown.clear();
+                g.karOnline = false;
+                g.cfg.trEnabled = g.karPrevEnabled;
+            }
+            else
+            {
+                g.cfg.trArea = g.karPrevArea; g.cfg.trCaption = g.karPrevCaption; g.cfg.trLearn = g.karPrevLearn;
+                g.cfg.trSource = g.karPrevSource; g.cfg.trTarget = g.karPrevTarget;
+                if (g.karTurnedTrOn && g.cfg.trEnabled) ToggleTranslate();
+                else g.live.Stop(g.caption, false);
+                g.karTurnedTrOn = false;
+            }
+            Tones(1);
+            Log("Karaoke lyrics off");
+        }
+        g.tv.Redraw();
+    }
+
+    // Karaoke lyrics from LRCLIB: the line being sung (with its translation and romaji when
+    // wanted, and the next line) in the caption bar at the bottom.
+    void KaraokeLyricsTick()
+    {
+        if (!g.karaoke || !g.karOnline) return;
+        std::wstring line, tr, ro, next;
+        std::wstring text;
+        if (g.lyrics.Now(g.karOffset, line, tr, ro, next))
+        {
+            if (!line.empty()) text = line;
+            if (!tr.empty()) text += (text.empty() ? L"" : L"\n") + tr;
+            if (!ro.empty() && g.cfg.karLearn) text += (text.empty() ? L"" : L"\n") + ro;
+            if (!next.empty()) text += (text.empty() ? L"" : L"\n") + std::wstring(L"\u25b8 ") + next;
+        }
+        if (text == g.karShown) return;
+        g.karShown = text;
+        if (text.empty()) { g.caption.Hide(); return; }
+        g.caption.Show(text, L"LRCLIB", g.cfg.tvSkin, 1, KaraokeWindow(), false);
+    }
+
+    void ToggleMic()
+    {
+        if (g.mic.Running())
+        {
+            g.mic.Stop();
+            Tones(1);
+            g.tv.Redraw();
+            return;
+        }
+        g.mic.SetVolume(g.cfg.karMicVolume);
+        g.mic.SetEcho(g.cfg.karEcho);
+        std::string err;
+        if (!g.mic.Start(err))
+        {
+            Notify(L"The mic didn't start: " + Widen(err) + L".", true);
+            return;
+        }
+        Tones(2);
+        Notify(L"Mic on, through your speakers or headphones. With speakers, keep the mic away from them "
+               L"(or turn Mic volume down) if it squeals.");
+        g.tv.Redraw();
+    }
+
+    // The window playing the song: the target window while 3D is on, otherwise the last other
+    // program in front (the TV menu and StereoForge's own windows don't count).
+    HWND KaraokeWindow()
+    {
+        if (g.active && g.target && IsWindow(g.target)) return g.target;
+        return g.karWnd && IsWindow(g.karWnd) ? g.karWnd : nullptr;
+    }
+
+    float MusicVolume()
+    {
+        DWORD pid = 0;
+        if (HWND w = KaraokeWindow()) GetWindowThreadProcessId(w, &pid);
+        return Audio::AppVolume(pid);
+    }
+
+    void SetMusicVolume(float v)
+    {
+        DWORD pid = 0;
+        if (HWND w = KaraokeWindow()) GetWindowThreadProcessId(w, &pid);
+        Audio::SetAppVolume(pid, v);
+    }
+
+    std::wstring KaraokeSongsPath() { return ExeDir() + L"\\karaoke_songs.txt"; }
+
+    void LoadKaraokeSongs()
+    {
+        if (g.karSongsLoaded) return;
+        g.karSongsLoaded = true;
+        FILE* f = _wfopen(KaraokeSongsPath().c_str(), L"rb");
+        if (!f) return;
+        char line[2048];
+        while (fgets(line, sizeof(line), f))
+        {
+            std::string l(line);
+            while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
+            const size_t t1 = l.find('\t'), t2 = t1 == std::string::npos ? t1 : l.find('\t', t1 + 1),
+                         t3 = t2 == std::string::npos ? t2 : l.find('\t', t2 + 1), t4 = t3 == std::string::npos ? t3 : l.find('\t', t3 + 1);
+            if (t3 == std::string::npos) continue;
+            g.karSongs[Widen(l.substr(0, t1))] = { (float)atof(l.substr(t1 + 1).c_str()), (float)atof(l.substr(t2 + 1).c_str()),
+                                                   (float)atof(l.substr(t3 + 1).c_str()), t4 == std::string::npos ? 0.0f : (float)atof(l.substr(t4 + 1).c_str()) };
+        }
+        fclose(f);
+    }
+
+    void SaveKaraokeSongs()
+    {
+        FILE* f = _wfopen(KaraokeSongsPath().c_str(), L"wb");
+        if (!f) return;
+        for (const auto& kv : g.karSongs)
+            fprintf(f, "%s\t%.2f\t%d\t%.2f\t%.2f\n", Narrow(kv.first).c_str(), kv.second[0], (int)kv.second[1], kv.second[2], kv.second[3]);
+        fclose(f);
+    }
+
+    // A song's name from its window title: "Song - YouTube - Google Chrome" is "Song" (and a
+    // "(3) " count of new notifications at the front goes).
+    std::wstring SongFromTitle(std::wstring t)
+    {
+        if (t.size() > 3 && t[0] == L'(')
+        {
+            const size_t e = t.find(L") ");
+            if (e != std::wstring::npos && e < 6) t = t.substr(e + 2);
+        }
+        for (const wchar_t* tail : { L" - YouTube", L" \u2014 YouTube", L" - Google Chrome", L" - Microsoft\u200b Edge", L" - Microsoft Edge",
+                                     L" \u2014 Mozilla Firefox", L" - Mozilla Firefox", L" - Brave", L" - Opera" })
+        {
+            const size_t p = t.find(tail);
+            if (p != std::wstring::npos && p > 0) t = t.substr(0, p);
+        }
+        while (!t.empty() && t.back() == L' ') t.pop_back();
+        for (wchar_t& c : t) if (c == L'\t') c = L' ';
+        return t;
+    }
+
+    // This song's mic, echo and music volume, saved when one of them changes (Remember songs on).
+    void KaraokeRemember()
+    {
+        if (!g.cfg.karRemember || g.karSong.empty() || (!g.karaoke && !g.mic.Running())) return;
+        LoadKaraokeSongs();
+        g.karSongs[g.karSong] = { g.cfg.karMicVolume, (float)g.cfg.karEcho, MusicVolume(), g.karOffset };
+        SaveKaraokeSongs();
+    }
+
+    // Every second: which window is playing the song and, when the song changes, its remembered settings.
+    void KaraokeBeat()
+    {
+        HWND fg = GetForegroundWindow();
+        DWORD pid = 0;
+        if (fg) GetWindowThreadProcessId(fg, &pid);
+        if (fg && pid != GetCurrentProcessId() && IsWindowVisible(fg) && GetWindowTextLengthW(fg) > 0) g.karWnd = fg;
+        if (!g.karaoke && !g.mic.Running()) return;
+        std::wstring song;
+        if (HWND w = KaraokeWindow())
+        {
+            wchar_t buf[512] = L"";
+            GetWindowTextW(w, buf, 512);
+            song = SongFromTitle(buf);
+        }
+        if (song == g.karSong) return;
+        g.karSong = song;
+        g.karOffset = 0.0f;   // (a new song: its own lyrics timing, if remembered)
+        if (song.empty() || !g.cfg.karRemember) return;
+        LoadKaraokeSongs();
+        const auto it = g.karSongs.find(song);
+        if (it == g.karSongs.end()) return;
+        g.cfg.karMicVolume = std::clamp(it->second[0], 0.0f, 1.5f);
+        g.cfg.karEcho = std::clamp((int)it->second[1], 0, 3);
+        g.mic.SetVolume(g.cfg.karMicVolume);
+        g.mic.SetEcho(g.cfg.karEcho);
+        if (it->second[2] >= 0) SetMusicVolume(it->second[2]);
+        g.karOffset = std::clamp(it->second[3], -30.0f, 30.0f);
+        Log("Karaoke: settings for this song back (mic %.2f, echo %d, music %.2f)", it->second[0], (int)it->second[1], it->second[2]);
+        g.tv.Redraw();
+    }
+
+    // The words on screen, one by one (Ctrl+Alt+K): a TV menu page for each piece of text, each
+    // word with its reading, romaji and meaning. Arrows and PgUp/PgDn to look through, Esc to close.
+    void ShowWords()
+    {
+        if (!JapaneseStudy::Installed())
+        {
+            Notify(L"The word breakdown's files (the word splitter and dictionary) aren't in models\\translate\\study.", true);
+            return;
+        }
+        std::string e;
+        if (!g.live.Study().Load(e)) { Notify(Widen("Couldn't load the word splitter: " + e), true); return; }
+        const auto pieces = g.live.OnScreen();
+        if (pieces.empty()) { Notify(L"No Japanese on screen right now (turn on live translation: Ctrl+Alt+L)."); return; }
+        std::vector<TvPage> pages;
+        const int count = (int)std::min<size_t>(pieces.size(), 15);
+        for (int pi = 0; pi < count; ++pi)
+        {
+            const std::wstring jp = pieces[pi].first, en = pieces[pi].second;
+            const std::vector<StudyWord> words = g.live.Study().Words(jp);
+            TvPage page;
+            page.jp = jp.size() > 12 ? jp.substr(0, 11) + L"\u2026" : jp;
+            page.en = L"WORDS " + std::to_wstring(pi + 1) + L"/" + std::to_wstring(count);
+            auto shorten = [](std::wstring t, size_t n) {
+                if (t.size() > n) { t.resize(n); const size_t sp = t.find_last_of(L" ,;"); if (sp > n / 2 && sp != std::wstring::npos) t.resize(sp); t += L"\u2026"; }
+                return t;
+            };
+            page.items.push_back({ L"\u25b6 " + shorten(g.live.Study().Romaji(words), 34), [en, shorten] { return shorten(en.empty() ? L"(translating...)" : en, 44); }, nullptr, [](int) {} });
+            for (const StudyWord& w : words)
+            {
+                if (!w.content) continue;
+                std::wstring label = w.surface;
+                if (!w.reading.empty() && w.reading != w.surface) label += L"\u3010" + w.reading + L"\u3011";
+                label += L"  " + w.romaji;
+                std::wstring meaning = g.live.Study().Meaning(w);
+                const size_t semi = meaning.find(L';');
+                if (semi != std::wstring::npos && semi > 8) meaning.resize(semi);   // (the first sense)
+                meaning = shorten(meaning, 40);
+                page.items.push_back({ label, [meaning] { return meaning.empty() ? std::wstring(L"\u2014") : meaning; }, nullptr, [](int) {} });
+                if (page.items.size() >= 14) break;
+            }
+            pages.push_back(std::move(page));
+        }
+        g.tv.SetSkin(g.cfg.tvSkin);
+        g.tv.SetStyle(g.cfg.tvPosition, g.cfg.tvGlass, g.cfg.tvSounds);
+        g.tv.SetLanguage(g.cfg.tvLanguage);
+        g.tv.Show(GetModuleHandleW(nullptr), g.active ? g.target : nullptr, std::move(pages), [] {});
+        Log("Word breakdown: %d pieces", count);
+    }
+
+    // Analogue filter on/off with its last choices (Ctrl+Alt+F), saved with this game's settings.
+    void TogglePal()
+    {
+        g.cfg.analogFilter = !g.cfg.analogFilter;
+        SaveSettings();
+        Tones(g.cfg.analogFilter ? 2 : 1);
+        Log("Analogue filter %s", g.cfg.analogFilter ? "on" : "off");
+    }
+
     void ToggleCollect()
     {
         g.cfg.collectFrames = !g.cfg.collectFrames;
@@ -1444,9 +2682,19 @@ namespace
         wchar_t name[64];
         swprintf_s(name, L"\\%04d-%02d-%02d_%02d%02d%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
         std::string err;
-        if (g.renderer.SaveFrame(dir + name, err))
+        // The TV menu and the translation caption, as they sit on the screen.
+        std::vector<ScreenOverlay> over;
+        RECT area{};
+        if (g.target && ClientScreenRect(g.target, area))
         {
-            Log("Saved this frame: captures%s_3d.png (and _depth.png)", Narrow(name).c_str());
+            ScreenOverlay o;
+            if (g.caption.Grab(o.px, o.rect, o.alpha)) over.push_back(std::move(o));
+            ScreenOverlay m;
+            if (g.tv.Grab(m.px, m.rect, m.alpha)) over.push_back(std::move(m));
+        }
+        if (g.renderer.SaveFrame(dir + name, err, true, over.empty() ? nullptr : &over, area))
+        {
+            Log("Saved this frame: captures%s_3d.png (and _depth.png%s)", Narrow(name).c_str(), over.empty() ? "" : ", _3d_clean.png without the menu");
             Notify(L"Saved this frame in the captures folder (3D picture and depth map).");
         }
         else Notify(L"Couldn't save the frame: " + Widen(err), true);
@@ -1573,7 +2821,7 @@ namespace
         if (g.active && (!usable || fg == g.target || (fgPid && fgPid == gamePid && !SeparateMainWindow(fg)) || fg == g.sr.Window()))
         {
             g.userStopped = g.target;
-            Stop3D(L"3D off");
+            Stop3D(g.cfg.mode2d ? L"2D off" : L"3D off");
             return;
         }
         if (!usable)
@@ -1588,9 +2836,59 @@ namespace
     {
         HMENU m = CreatePopupMenu();
         AppendMenuW(m, MF_STRING, ID_SLIDERS, L"3D sliders...\tCtrl+Alt+A");
+        {
+            // Live translation (Japanese to English, offline): on/off, where it reads from, the caption, the download.
+            HMENU trM = CreatePopupMenu();
+            AppendMenuW(trM, MF_STRING | (g.cfg.trEnabled ? MF_CHECKED : 0), ID_TRANSLATE, L"Live translation on\tCtrl+Alt+L");
+            AppendMenuW(trM, MF_SEPARATOR, 0, nullptr);
+            HMENU arM = CreatePopupMenu();
+            AppendMenuW(arM, MF_STRING | (g.cfg.trArea == 0 ? MF_CHECKED : 0), ID_TR_AREA_FIRST, L"The whole game screen (dialogue, menus, signs)");
+            AppendMenuW(arM, MF_STRING | (g.cfg.trArea == 1 ? MF_CHECKED : 0), ID_TR_AREA_FIRST + 1, L"The bottom (dialogue boxes, subtitles)");
+            AppendMenuW(trM, MF_POPUP, (UINT_PTR)arM, L"Read from");
+            HMENU cpM = CreatePopupMenu();
+            AppendMenuW(cpM, MF_STRING | (g.cfg.trCaption == 0 ? MF_CHECKED : 0), ID_TR_CAPTION_FIRST, L"Under each piece of text (where it is on screen)");
+            AppendMenuW(cpM, MF_STRING | (g.cfg.trCaption == 1 ? MF_CHECKED : 0), ID_TR_CAPTION_FIRST + 1, L"One bar at the bottom");
+            AppendMenuW(cpM, MF_STRING | (g.cfg.trCaption == 2 ? MF_CHECKED : 0), ID_TR_CAPTION_FIRST + 2, L"One bar at the top");
+            AppendMenuW(trM, MF_POPUP, (UINT_PTR)cpM, L"Caption");
+            HMENU rdM = CreatePopupMenu();
+            AppendMenuW(rdM, MF_STRING | (g.cfg.trReader != 1 ? MF_CHECKED : 0), ID_TR_READER_FIRST, L"Offline reader (PaddleOCR, on this PC; best on game fonts)");
+            AppendMenuW(rdM, MF_STRING | (g.cfg.trReader == 1 ? MF_CHECKED : 0), ID_TR_READER_FIRST + 1, L"Windows' text recognition");
+            AppendMenuW(trM, MF_POPUP, (UINT_PTR)rdM, L"Reads the screen with");
+            AppendMenuW(trM, MF_STRING | (g.cfg.trPixel ? MF_CHECKED : 0), ID_TR_PIXEL, L"Smooth pixel fonts before reading (Windows' reader)");
+            AppendMenuW(trM, MF_SEPARATOR, 0, nullptr);
+            AppendMenuW(trM, MF_STRING | (g.cfg.trLearn ? MF_CHECKED : 0), ID_TR_LEARN, L"Learning mode: furigana and romaji\tCtrl+Alt+J");
+            AppendMenuW(trM, MF_STRING, ID_TR_WORDS, L"The words on screen, one by one\tCtrl+Alt+K");
+            AppendMenuW(trM, MF_STRING | (g.live.HasRegion() ? MF_CHECKED : 0), ID_TR_AREA,
+                        g.live.HasRegion() ? L"Translating a picked area (choose to go back to the whole screen)\tCtrl+Alt+R"
+                                           : L"Translate just an area of the screen...\tCtrl+Alt+R");
+            AppendMenuW(trM, MF_SEPARATOR, 0, nullptr);
+            const std::wstring st = TranslationStatus();
+            if (st == L"NOT INSTALLED") AppendMenuW(trM, MF_STRING, ID_TR_PASTE, L"Download the screen reader (about 31 MB, once)...");
+            else AppendMenuW(trM, MF_STRING | MF_GRAYED, 0, (L"Status: " + st).c_str());
+            AppendMenuW(m, MF_POPUP, (UINT_PTR)trM, g.cfg.trEnabled ? L"Live translation (on)" : L"Live translation");
+        }
+        AppendMenuW(m, MF_STRING | (g.cfg.mode2d ? MF_CHECKED : 0), ID_2D, L"2D mode (then Start 2D: picture settings and filters, no 3D)\tCtrl+Alt+2");
+        {
+            // TV menu: open / close, and its skin.
+            HMENU tvM = CreatePopupMenu();
+            AppendMenuW(tvM, MF_STRING | (g.tv.Visible() ? MF_CHECKED : 0), ID_TV, L"Show TV menu (arrow keys)\tCtrl+Alt+N");
+            AppendMenuW(tvM, MF_SEPARATOR, 0, nullptr);
+            HMENU skM = CreatePopupMenu();
+            for (int k = 0; k < TvSkinCount(); ++k)
+                AppendMenuW(skM, MF_STRING | (g.cfg.tvSkin == k ? MF_CHECKED : 0), ID_TV_SKIN_FIRST + (UINT)k, TvSkinName(k));
+            AppendMenuW(tvM, MF_POPUP, (UINT_PTR)skM, L"Skin");
+            HMENU lgM = CreatePopupMenu();
+            for (int k = 0; k < TvLanguageCount(); ++k)
+                AppendMenuW(lgM, MF_STRING | (g.cfg.tvLanguage == k ? MF_CHECKED : 0), ID_TV_LANG_FIRST + (UINT)k,
+                            k == 0 ? L"Automatic (Windows' language)" : TvLanguageName(k));
+            AppendMenuW(tvM, MF_POPUP, (UINT_PTR)lgM, L"Language");
+            AppendMenuW(m, MF_POPUP, (UINT_PTR)tvM, L"TV menu");
+        }
         AppendMenuW(m, MF_STRING | (g.stats.Visible() ? MF_CHECKED : 0), ID_STATS, L"Stats window\tCtrl+Alt+I");
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        if (g.active) AppendMenuW(m, MF_STRING, ID_STOP, (L"Stop 3D on \"" + WindowTitle(g.target).substr(0, 40) + L"\"").c_str());
+        // "3D" or "2D" in the start and stop lines, by the mode (2D mode works through the same start).
+        const std::wstring dd = g.cfg.mode2d ? L"2D" : L"3D";
+        if (g.active) AppendMenuW(m, MF_STRING, ID_STOP, (L"Stop " + dd + L" on \"" + WindowTitle(g.target).substr(0, 40) + L"\"").c_str());
         else
         {
             g.pick = FindGameWindows();
@@ -1607,11 +2905,11 @@ namespace
                                            std::to_wstring(r.right) + L" x " + std::to_wstring(r.bottom) + L")";
                     AppendMenuW(pm, MF_STRING, ID_PICK_FIRST + (UINT)i, t.c_str());
                 }
-                AppendMenuW(m, MF_POPUP, (UINT_PTR)pm, L"Start 3D on...");
+                AppendMenuW(m, MF_POPUP, (UINT_PTR)pm, (L"Start " + dd + L" on...").c_str());
             }
             else
-            AppendMenuW(m, MF_STRING, ID_START, L"Start 3D on the game");
-            AppendMenuW(m, MF_STRING, ID_START_DELAYED, L"Start 3D on the window I switch to (5 s)");
+            AppendMenuW(m, MF_STRING, ID_START, (L"Start " + dd + L" on the game").c_str());
+            AppendMenuW(m, MF_STRING, ID_START_DELAYED, (L"Start " + dd + L" on the window I switch to (5 s)").c_str());
         }
         {
             // Mode: its own submenu, near the top, named with the mode now.
@@ -1655,6 +2953,46 @@ namespace
                     L"Fill gaps behind objects (instead of stretching)");
         AppendMenuW(xM, MF_STRING | (g.cfg.motionComp ? MF_CHECKED : 0), ID_MOTION_COMP,
                     L"Depth follows movement (motion compensation)");
+        {
+            // TV picture mode (the values themselves: TV menu, PICTURE and ADVANCED pages).
+            HMENU pmM = CreatePopupMenu();
+            const wchar_t* modes[5] = { L"Standard (as it comes)", L"Vivid", L"Cinema", L"Game", L"Custom (set in the TV menu)" };
+            for (int k = 0; k < 5; ++k)
+                AppendMenuW(pmM, MF_STRING | (g.cfg.picMode == k ? MF_CHECKED : 0) | (k == 4 && g.cfg.picMode != 4 ? MF_GRAYED : 0),
+                            ID_PIC_MODE_FIRST + (UINT)k, modes[k]);
+            AppendMenuW(xM, MF_POPUP, (UINT_PTR)pmM, L"TV picture mode");
+        }
+        {
+            // Analogue filter: standard, then how the colour travels, scanlines and strength.
+            HMENU aM = CreatePopupMenu();
+            const bool on = g.cfg.analogFilter;
+            AppendMenuW(aM, MF_STRING | (!on ? MF_CHECKED : 0), ID_ANA_STD_FIRST, L"Off\tCtrl+Alt+F");
+            const wchar_t* stds[3] = { L"NTSC (480 lines; softer, I and Q colour)", L"PAL (576 lines; colour shared with the line above)",
+                                       L"SECAM (576 lines; sharper, colour on alternate lines)" };
+            for (int k = 0; k < 3; ++k)
+                AppendMenuW(aM, MF_STRING | (on && g.cfg.analogStandard == k ? MF_CHECKED : 0), ID_ANA_STD_FIRST + 1 + k, stds[k]);
+            AppendMenuW(aM, MF_SEPARATOR, 0, nullptr);
+            HMENU sigM = CreatePopupMenu();
+            const wchar_t* sigs[6] = { L"RGB (clean, sharpest)", L"Component (sharp colour)", L"S-Video (softer colour)",
+                                       L"Composite (colour bleed, edge ringing)", L"RF aerial (soft, faint ghosting)", L"VHS tape (very soft, smeared colour)" };
+            for (int k = 0; k < 6; ++k)
+                AppendMenuW(sigM, MF_STRING | (g.cfg.analogSignal == k ? MF_CHECKED : 0), ID_ANA_SIG_FIRST + k, sigs[k]);
+            AppendMenuW(aM, MF_POPUP, (UINT_PTR)sigM, L"Colour signal");
+            HMENU scM = CreatePopupMenu();
+            const wchar_t* scans[4] = { L"None", L"Soft", L"Medium", L"Hard" };
+            for (int k = 0; k < 4; ++k)
+                AppendMenuW(scM, MF_STRING | (g.cfg.analogScanlines == k ? MF_CHECKED : 0), ID_ANA_SCAN_FIRST + k, scans[k]);
+            AppendMenuW(aM, MF_POPUP, (UINT_PTR)scM, L"Scanlines");
+            HMENU amM = CreatePopupMenu();
+            for (int k = 0; k < 4; ++k)
+            {
+                const float a = 0.25f * (k + 1);
+                AppendMenuW(amM, MF_STRING | (std::fabs(g.cfg.analogAmount - a) < 0.01f ? MF_CHECKED : 0), ID_ANA_AMT_FIRST + k,
+                            (std::to_wstring(25 * (k + 1)) + L"%").c_str());
+            }
+            AppendMenuW(aM, MF_POPUP, (UINT_PTR)amM, L"Strength");
+            AppendMenuW(xM, MF_POPUP, (UINT_PTR)aM, on ? L"Analogue filter (on)" : L"Analogue filter");
+        }
         AppendMenuW(m, MF_POPUP, (UINT_PTR)xM, L"Picture extras");
 
         // Depth: the model, how often, presets, flat boxes, the depth view.
@@ -1752,7 +3090,7 @@ namespace
                 const auto a = pr.second.find(L"auto_start");
                 const bool autoOn = a == pr.second.end() || Lower(a->second) == L"true" || a->second == L"1";
                 HMENU one = CreatePopupMenu();
-                AppendMenuW(one, MF_STRING | (autoOn ? MF_CHECKED : 0), ID_PROF_AUTO_FIRST + i, L"Start 3D on it by itself");
+                AppendMenuW(one, MF_STRING | (autoOn ? MF_CHECKED : 0), ID_PROF_AUTO_FIRST + i, L"Start on it by itself");
                 AppendMenuW(one, MF_STRING, ID_PROF_EXP_FIRST + i, L"Export to a file...");
                 AppendMenuW(one, MF_STRING, ID_PROF_DEL_FIRST + i, L"Forget its own settings");
                 AppendMenuW(pm, MF_POPUP, (UINT_PTR)one, (pr.first + (pr.first == g.profile ? L"  (in use)" : L"")).c_str());
@@ -1805,13 +3143,16 @@ namespace
             g.delayedStart = GetTickCount() + 5000;
             Notify(L"Switch to the game now: 3D starts on it in 5 seconds.");
             break;
-        case ID_STOP:        g.userStopped = g.target; Stop3D(L"3D off"); break;
+        case ID_STOP:        g.userStopped = g.target; Stop3D(g.cfg.mode2d ? L"2D off" : L"3D off"); break;
         case ID_SHOW_DEPTH:  g.showDepth = !g.showDepth; break;
         case ID_SWAP:        g.cfg.swapEyes = !g.cfg.swapEyes; SaveSettings(); break;
         case ID_SETTINGS:    ShellExecuteW(nullptr, L"open", L"notepad.exe", (L"\"" + g.cfgPath + L"\"").c_str(), nullptr, SW_SHOWNORMAL); break;
         case ID_RELOAD:      ReloadSettings(); break;
         case ID_DONATE:      ShellExecuteW(nullptr, L"open", L"https://paypal.me/vinarize", nullptr, nullptr, SW_SHOWNORMAL); break;
         case ID_SLIDERS:     ShowSliders(); break;
+        case ID_TV:          ToggleTvMenu(); break;
+        case ID_2D:          Toggle2D(); break;
+        case ID_TRANSLATE:   ToggleTranslate(); break;
         case ID_STATS:       ToggleStats(); break;
         case ID_SAVE_FRAME:  SaveFrameNow(); break;
         case ID_COLLECT: ToggleCollect(); break;
@@ -1955,7 +3296,7 @@ namespace
                 if ((g.cfg.softEdges && !FileExists(MatteModelPath())) ) OfferMatteDownload();
                 else if (g.cfg.realDepth && !FileExists(MetricModelPath())) OfferMetricDownload();
                 Notify(g.cfg.mode == 1 ? L"Game mode: close-up depth, soft hair edges and real-world depth off, depth model at most 30 times a second."
-                     : g.cfg.mode == 2 ? L"Video mode: close-up depth, soft hair edges and real-world depth on, depth model as often as it can."
+                     : g.cfg.mode == 2 ? L"Video mode: close-up depth, soft hair edges and real-world depth on, depth model up to 30 times a second."
                      : g.cfg.mode == 3 ? (std::wstring(L"Auto mode: video mode for browsers and video players, game mode for everything else.") +
                                           (g.active ? (g_modeVideo ? L" (Video mode now.)" : L" (Game mode now.)") : L""))
                      : L"Custom: the extras stay as you set them.");
@@ -2030,6 +3371,73 @@ namespace
                 g.cfg.gapFill = g.cfg.gapFill > 0.0f ? 0.0f : 1.0f;
                 SaveSettings();
                 SettingsChanged(old);
+            }
+            else if (id >= ID_TR_AREA_FIRST && id < ID_TR_AREA_FIRST + 2)
+            {
+                g.cfg.trArea = g.base.trArea = (int)(id - ID_TR_AREA_FIRST);
+                SaveSettings();
+                g.live.ClearError();
+            }
+            else if (id == ID_TR_PASTE)
+                OfferTranslatorDownload();
+            else if (id == ID_TR_LEARN)
+                ToggleLearn();
+            else if (id == ID_TR_WORDS)
+                ShowWords();
+            else if (id == ID_TR_AREA)
+                TranslateArea();
+            else if ((id >= ID_TR_SOURCE_FIRST && id < ID_TR_SOURCE_FIRST + (UINT)TrSourceCount()) || (id >= ID_TR_CAPTION_FIRST && id <= ID_TR_CAPTION_FIRST + 2) || id == ID_TR_PIXEL ||
+                     (id >= ID_TR_READER_FIRST && id <= ID_TR_READER_FIRST + 1))
+            {
+                if (id == ID_TR_PIXEL) g.cfg.trPixel = !g.cfg.trPixel;
+                else if (id >= ID_TR_READER_FIRST) g.cfg.trReader = id == ID_TR_READER_FIRST + 1 ? 1 : 0;
+                else if (id >= ID_TR_CAPTION_FIRST) g.cfg.trCaption = (int)(id - ID_TR_CAPTION_FIRST);
+                else g.cfg.trSource = (int)(id - ID_TR_SOURCE_FIRST);
+                g.base.trSource = g.cfg.trSource; g.base.trCaption = g.cfg.trCaption; g.base.trReader = g.cfg.trReader; g.base.trPixel = g.cfg.trPixel;
+                SaveSettings();
+                g.live.ClearError();
+            }
+            else if (id >= ID_TV_LANG_FIRST && id < ID_TV_LANG_FIRST + (UINT)TvLanguageCount())
+            {
+                // The TV menu's language: the same for every game.
+                g.cfg.tvLanguage = (int)(id - ID_TV_LANG_FIRST);
+                g.base.tvLanguage = g.cfg.tvLanguage;
+                SaveSettings();
+                g.tv.SetLanguage(g.cfg.tvLanguage);
+                Log("TV menu language: %d", g.cfg.tvLanguage);
+            }
+            else if (id >= ID_PIC_MODE_FIRST && id < ID_PIC_MODE_FIRST + 5)
+            {
+                // TV picture mode: Standard / Vivid / Cinema / Game set all the picture values; Custom keeps them.
+                g.cfg.ApplyPicMode((int)(id - ID_PIC_MODE_FIRST));
+                SaveSettings();
+                Log("TV picture mode: %s", Narrow(PicModeName(g.cfg.picMode)).c_str());
+            }
+            else if (id >= ID_TV_SKIN_FIRST && id < ID_TV_SKIN_FIRST + (UINT)TvSkinCount())
+            {
+                // The TV menu's skin: the same for every game, so it goes into the main settings.
+                g.cfg.tvSkin = (int)(id - ID_TV_SKIN_FIRST);
+                g.base.tvSkin = g.cfg.tvSkin;
+                SaveSettings();
+                g.tv.SetSkin(g.cfg.tvSkin);
+                Log("TV menu skin: %s", Narrow(TvSkinName(g.cfg.tvSkin)).c_str());
+            }
+            else if (id >= ID_ANA_STD_FIRST && id < ID_ANA_AMT_FIRST + 4)
+            {
+                // Analogue filter: the standard (or off), signal, scanlines or strength.
+                const int k = (int)(id % 10);
+                if (id < ID_ANA_SIG_FIRST)
+                {
+                    g.cfg.analogFilter = k > 0;
+                    if (k > 0) g.cfg.analogStandard = k - 1;
+                }
+                else if (id < ID_ANA_SCAN_FIRST) { g.cfg.analogSignal = k; g.cfg.analogFilter = true; }
+                else if (id < ID_ANA_AMT_FIRST) { g.cfg.analogScanlines = k; g.cfg.analogFilter = true; }
+                else { g.cfg.analogAmount = 0.25f * (k + 1); g.cfg.analogFilter = true; }
+                SaveSettings();
+                Log("Analogue filter: %s, %s, %s, scanlines %s, %.0f%%", g.cfg.analogFilter ? "on" : "off",
+                    Narrow(AnalogStandardName(g.cfg.analogStandard)).c_str(), Narrow(AnalogSignalName(g.cfg.analogSignal)).c_str(),
+                    Narrow(AnalogScanName(g.cfg.analogScanlines)).c_str(), g.cfg.analogAmount * 100.0f);
             }
             else if (id == ID_MOTION_COMP)
             {
@@ -2136,6 +3544,27 @@ namespace
         case HK_COLLECT:
             ToggleCollect();
             break;
+        case HK_PAL:
+            TogglePal();
+            break;
+        case HK_TV:
+            ToggleTvMenu();
+            break;
+        case HK_2D:
+            Toggle2D();
+            break;
+        case HK_TRANSLATE:
+            ToggleTranslate();
+            break;
+        case HK_LEARN:
+            ToggleLearn();
+            break;
+        case HK_WORDS:
+            ShowWords();
+            break;
+        case HK_AREA:
+            TranslateArea();
+            break;
         case HK_PREVIEW:
             g.renderer.SetPreviewShifted(!g.renderer.PreviewShifted());
             Tones(g.renderer.PreviewShifted() ? 2 : 1);
@@ -2159,11 +3588,15 @@ namespace
         switch (msg)
         {
         case WM_TIMER:
-            if (wp == kBeatTimer) { Beat(); return 0; }
+            if (wp == kBeatTimer) { Beat(); KaraokeBeat(); return 0; }
+            if (wp == kLyricsTimer) { KaraokeLyricsTick(); return 0; }
             break;
         case WM_HOTKEY:
             Step("a hotkey");
             Hotkey((int)wp);
+            return 0;
+        case WM_TR_SETUP:
+            TrSetupDone(wp != 0);
             return 0;
         case WM_DOWNLOAD_DONE:
             if (wp && g.downloadKey == L"modnet")
@@ -2221,6 +3654,13 @@ namespace
             { HK_GAP,        MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'G',      "Ctrl+Alt+G" },
             { HK_PREVIEW,    MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'V',      "Ctrl+Alt+V" },
             { HK_COLLECT,    MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'C',      "Ctrl+Alt+C" },
+            { HK_PAL,        MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'F',      "Ctrl+Alt+F" },
+            { HK_TV,         MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'N',      "Ctrl+Alt+N" },
+            { HK_2D,         MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, '2',      "Ctrl+Alt+2" },
+            { HK_TRANSLATE,  MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'L',      "Ctrl+Alt+L" },
+            { HK_LEARN,      MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'J',      "Ctrl+Alt+J" },
+            { HK_WORDS,      MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'K',      "Ctrl+Alt+K" },
+            { HK_AREA,       MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'R',      "Ctrl+Alt+R" },
     };
 
     // Some games (DOOM: The Dark Ages among them) switch off other programs'
@@ -2476,8 +3916,30 @@ namespace
             QueryPerformanceCounter(&t0);
             // (Not timed inside the frame's work: its own GPU timer is running then.)
             if (!duringWork) g.weaveTimer.Begin(g.renderer.Context());
+            // The TV menu and caption go into the picture itself (a window over the 3D output makes
+            // Windows blend the two at every refresh, which costs refreshes). Not in the middle of
+            // the frame's own work: that has the graphics pipeline set up for itself.
+            g.tv.SetEmbedded(true);
+            g.caption.SetEmbedded(true);
+            if (!duringWork)
+            {
+                const unsigned tvSeq = g.tv.Seq(), capSeq = g.caption.Seq();
+                if (tvSeq != g.ovTvSeq || capSeq != g.ovCapSeq || !EqualRect(&area, &g.ovArea))
+                {
+                    std::vector<ScreenOverlay> over;
+                    ScreenOverlay o;
+                    if (g.caption.Grab(o.px, o.rect, o.alpha)) over.push_back(std::move(o));
+                    ScreenOverlay m;
+                    if (g.tv.Grab(m.px, m.rect, m.alpha)) over.push_back(std::move(m));
+                    g.renderer.SetOverlays(over, area);
+                    g.ovTvSeq = tvSeq; g.ovCapSeq = capSeq; g.ovArea = area;
+                }
+                g.renderer.Compose(g.outSeq);
+            }
             Step("Leia weave and show (SR present)");
-            const bool shown = g.sr.Present(area, g.renderer.Output(), g.renderer.OutputSrv(), g.renderer.EyeWidth() * 2, g.renderer.EyeHeight());
+            // 2D mode: the plain picture with the lens in 2D; otherwise the eye-tracked 3D weave.
+            const bool shown = g.cfg.mode2d ? g.sr.Present2D(area, g.renderer.ShownSrv())
+                                            : g.sr.Present(area, g.renderer.Shown(), g.renderer.ShownSrv(), g.renderer.EyeWidth() * 2, g.renderer.EyeHeight());
             Step("after the Leia weave");
             if (!duringWork)
             {
@@ -2497,6 +3959,10 @@ namespace
         }
         else
         {
+            // (The 3D picture isn't on the screen: the menu and caption are windows again.)
+            g.tv.SetEmbedded(false);
+            g.caption.SetEmbedded(false);
+            g.ovTvSeq = g.ovCapSeq = ~0u;
             g.vsyncOwed = true;
             g.pace.last = 0;   // a pause, not missed refreshes
             if (g.directShown)
@@ -2644,6 +4110,7 @@ namespace
             return;
         }
         if (g.cfg.collectFrames && !g.sbs) CollectTrainingFrame();
+        if (g.cfg.trEnabled) g.live.Tick(g.renderer, g.cfg, g.target, g.caption);
         if (g.direct)
         {
             g.directFrame = true;   // a new picture: shown at the next screen refresh
@@ -2877,6 +4344,12 @@ namespace
     //   --depth16       only the depth map, as a 16-bit <name>_depth16.png (training labels)
     //   --gap-model F   another AI gap fill model from the models folder (a name
     //                   like gapnet_movie.bin, no folders), to compare models
+    //   --sequence      the pictures are consecutive video frames (<clip>_<number>.png):
+    //                   nothing is reset between frames of one clip, each frame is shown
+    //                   for its share of a 60 Hz display at --fps (default 24) in real time
+    //                   while the models run at their own pace, as in playback, and every
+    //                   frame is saved. For flicker and the steadying passes, which a
+    //                   single still can't show. Settings: <clip>_set.txt.
     // Pictures: <name>_src.png (saved with every capture), or any PNG/JPEG; a
     // capture's <name>_3d.png gives its left eye, stretched back to full width.
     // A picture's own settings can go in <name>_set.txt beside it (key = value).
@@ -2884,8 +4357,8 @@ namespace
     int BenchMain(int argc, wchar_t** argv)
     {
         std::wstring in = argc > 2 ? argv[2] : L"", out = argc > 3 ? argv[3] : L"", shaderDir, ini, mode = L"video", gapModel = L"gapnet.bin";
-        int frames = 24;
-        bool cpu = false, useSaved = true, fullEyes = false, dump = false, depth16 = false;
+        int frames = 24, fps = 24;
+        bool cpu = false, useSaved = true, fullEyes = false, dump = false, depth16 = false, sequence = false;
         std::vector<std::pair<std::wstring, std::wstring>> sets;
         for (int i = 4; i < argc; ++i)
         {
@@ -2897,6 +4370,8 @@ namespace
             else if (a == L"--full-eyes") fullEyes = true;
             else if (a == L"--dump") dump = true;
             else if (a == L"--depth16") depth16 = true;
+            else if (a == L"--sequence") sequence = true;
+            else if (a == L"--fps" && more) fps = std::clamp(_wtoi(argv[++i]), 1, 60);
             else if (a == L"--mode" && more) mode = argv[++i];
             else if (a == L"--shaders" && more) shaderDir = argv[++i];
             else if (a == L"--gap-model" && more)
@@ -2919,7 +4394,7 @@ namespace
         g.dir = ExeDir();
         g.logPath = out + L"\\bench.log";
         LogInit(g.logPath);
-        Log("StereoForge v57m bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
+        Log("StereoForge v59m bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
         if (shaderDir.empty()) shaderDir = g.dir + L"\\shaders";
         g.shaderPath = shaderDir + L"\\stereo.hlsl";
         g.cfgPath = ini.empty() ? g.dir + L"\\StereoForge.ini" : ini;
@@ -2993,6 +4468,7 @@ namespace
         else files.push_back(in);
 
         int done = 0;
+        std::wstring lastClip;
         for (const auto& path : files)
         {
             UINT w = 0, h = 0;
@@ -3041,10 +4517,14 @@ namespace
 
             // Settings for this picture alone: <name>_set.txt beside it (key = value
             // lines), on top of the run's own.
+            // In a sequence, the clip is the name up to its last '_' (av_00012 -> av).
+            const std::wstring clip = sequence && name.find_last_of(L'_') != std::wstring::npos ? name.substr(0, name.find_last_of(L'_')) : name;
+            const bool newClip = !sequence || clip != lastClip;
+            lastClip = clip;
             {
                 g.cfg = runCfg;
                 const std::wstring dir = path.substr(0, path.find_last_of(L"\\/") + 1);
-                if (FILE* sf = _wfopen((dir + name + L"_set.txt").c_str(), L"rb"))
+                if (FILE* sf = _wfopen((dir + (sequence ? clip : name) + L"_set.txt").c_str(), L"rb"))
                 {
                     char line[512];
                     while (fgets(line, sizeof(line), sf))
@@ -3059,30 +4539,52 @@ namespace
                     fclose(sf);
                 }
             }
-            // Each picture from scratch: nothing carried over from the last one.
-            g.renderer.ReleaseFrameResources();
-            g.depth.ResetHistory();
-            g.cropDepth.ResetHistory();
-            g.matte.ResetHistory();
+            // Each picture (or each clip, in a sequence) from scratch: nothing carried
+            // over from the last one.
+            if (newClip)
+            {
+                g.renderer.ReleaseFrameResources();
+                g.depth.ResetHistory();
+                g.cropDepth.ResetHistory();
+                g.matte.ResetHistory();
+            }
             const DWORD t0 = GetTickCount();
             bool ok = true;
-            // First until the depth map (and the matte, with soft edges) is in, then
-            // the set number of frames: the models' newer results come in, then
-            // the steadying settles.
             const bool wantSoft = g.cfg.softEdges && g.matte.Ready();
-            for (int i = 0; i < 80 && ok && !(g.renderer.HasDepth() && (!wantSoft || g.renderer.SoftActive())); ++i)
+            if (sequence && !newClip)
             {
-                ok = g.renderer.ProcessFrame(tex.Get(), 0, 0, w, h, g.depth, g.cfg, false);
-                g.renderer.Context()->Flush();
-                idle(300000);
+                // Playback: this frame for its share of a 60 Hz display, in real time,
+                // the models working at their own pace in the background.
+                const int shows = std::max(1, (int)std::lround(60.0 / fps));
+                for (int i = 0; i < shows && ok; ++i)
+                {
+                    const DWORD f0 = GetTickCount();
+                    ok = g.renderer.ProcessFrame(tex.Get(), 0, 0, w, h, g.depth, g.cfg, false);
+                    g.renderer.Context()->Flush();
+                    const DWORD spent = GetTickCount() - f0;
+                    if (spent < 16) Sleep(16 - spent);
+                }
             }
-            if (!g.renderer.HasDepth()) Log("Bench: %s: no depth map came", Narrow(name).c_str());
-            for (int i = 0; i < frames && ok; ++i)
+            else
             {
-                ok = g.renderer.ProcessFrame(tex.Get(), 0, 0, w, h, g.depth, g.cfg, false);
-                g.renderer.Context()->Flush();
-                if (i < frames / 2) idle(300000);
-                else Sleep(5);
+                // First until the depth map (and the matte, with soft edges) is in, then
+                // the set number of frames: the models' newer results come in, then
+                // the steadying settles. (A sequence's first frame: the same, as if the
+                // video had been playing.)
+                for (int i = 0; i < 80 && ok && !(g.renderer.HasDepth() && (!wantSoft || g.renderer.SoftActive())); ++i)
+                {
+                    ok = g.renderer.ProcessFrame(tex.Get(), 0, 0, w, h, g.depth, g.cfg, false);
+                    g.renderer.Context()->Flush();
+                    idle(300000);
+                }
+                if (!g.renderer.HasDepth()) Log("Bench: %s: no depth map came", Narrow(name).c_str());
+                for (int i = 0; i < frames && ok; ++i)
+                {
+                    ok = g.renderer.ProcessFrame(tex.Get(), 0, 0, w, h, g.depth, g.cfg, false);
+                    g.renderer.Context()->Flush();
+                    if (i < frames / 2) idle(300000);
+                    else Sleep(5);
+                }
             }
             if (!ok) { Log("Bench: %s: GPU error", Narrow(name).c_str()); continue; }
             if (!g.renderer.SaveFrame(out + L"\\" + name, err, false)) { Log("Bench: %s: %s", Narrow(name).c_str(), err.c_str()); continue; }
@@ -3347,12 +4849,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v57m starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v59m starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
+    SecureKey(g.base);
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
     StampSettings();
     g.cfg = g.base;
+    ApplyTranslator();
     Log("Settings: %u game%s with their own settings", (unsigned)g.base.profiles.size(), g.base.profiles.size() == 1 ? "" : "s");
     g.sr.SetLatency(g.cfg.srLatency);
     g.sr.SetRuntimeFolder(g.cfg.srPath);
@@ -3501,6 +5005,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     }
 
     Log("Quitting");
+    // The tray icon goes at once. Leia's 3D runtime can hang while it's shut down (seen in
+    // SimulatedRealityDisplays.dll); if closing takes over 3 seconds StereoForge ends anyway
+    // (settings are already saved; the offline translator ends with it).
+    if (g.trayAdded) { Shell_NotifyIconW(NIM_DELETE, &g.nid); g.trayAdded = false; }
+    g.mic.Stop();
+    g.lyrics.Stop();
+    std::thread([] {
+        Sleep(3000);
+        Log("Quitting took over 3 s (Leia's 3D runtime didn't let go): closing anyway");
+        TerminateProcess(GetCurrentProcess(), 0);
+    }).detach();
     StopTestPattern();
     Stop3D(nullptr);
     g.sr.Shutdown();

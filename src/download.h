@@ -39,3 +39,6 @@ private:
 
 // SHA-256 of a file as lowercase hex ("" if it can't be read).
 std::string Sha256File(const std::wstring& path);
+
+// A Hugging Face file's published SHA-256 and size (from its download link's headers).
+bool HuggingFaceFileInfo(const std::wstring& url, std::string& sha256Hex, unsigned long long& size);

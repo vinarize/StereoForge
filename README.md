@@ -9,7 +9,7 @@ game window --> StereoForge (AI depth + 3D views + eye-tracked weave, all on the
 
 - **Captures the game window directly on the GPU.** StereoForge never takes focus, so your
   controller, keyboard and mouse keep going to the game.
-- **AI depth (ZipDepth HD by default; also Depth Anything 3 or V2, ZipDepth, or YOLO26 depth)** runs on the GPU through DirectML, in
+- **AI depth (ZipDepth HD by default; also Depth Anything 3 Large, Depth Anything V2 Small or plain ZipDepth)** runs on the GPU through DirectML, in
   its own thread, so the picture never waits for it. The model is warmed up when StereoForge
   starts, so the first game doesn't stall.
 - **Or the game's own exact depth**, through the StereoForge ReShade add-on (DirectX 11, 12 and Vulkan).
@@ -139,7 +139,7 @@ collect_every = 3.0       ; seconds between frames (0.5 to 60)
 
 | Keys | What it does |
 |---|---|
-| Ctrl+Alt+3 | 3D on for the window in front, or off |
+| Ctrl+Alt+3 | Start or stop on the window in front: 3D, or 2D when 2D mode is on (Ctrl+Alt+2) |
 | Ctrl+Alt+Up / Down | more / less depth |
 | Ctrl+Alt+Right / Left | more / less pop-out (screen plane further back / forward) |
 | Ctrl+Alt+S | swap eyes (if depth looks inside-out) |
@@ -151,6 +151,13 @@ collect_every = 3.0       ; seconds between frames (0.5 to 60)
 | Ctrl+Alt+B | A/B compare: your dominance setting vs an even 50/50 split (one tone = yours, two = 50/50; not saved) |
 | Ctrl+Alt+M | Depth follows movement (motion compensation) on/off (two tones = on, one = off) |
 | Ctrl+Alt+G | Fill gaps behind objects on/off (two tones = on, one = off) |
+| Ctrl+Alt+F | Analogue filter on/off with its last settings (Picture extras > Analogue filter: NTSC, PAL or SECAM, the colour signal, scanlines, strength). The same in both eyes (two tones = on) |
+| Ctrl+Alt+N | TV menu on/off: a retro Japanese TV-style on-screen menu, worked like a TV remote (no numpad needed): Up/Down choose, Left/Right change, PgUp/PgDn or Tab page, Enter switch, Esc or Backspace close. See-through and always on top; while it's open it takes only those keys (never with Ctrl or Alt held) |
+| Ctrl+Alt+L | Live translation on/off (see *Live translation* below) |
+| Ctrl+Alt+J | Learning mode on/off: furigana and romaji (Japanese) or romaja (Korean) with each translation |
+| Ctrl+Alt+K | Word breakdown: the words on screen one by one, with readings and meanings, as TV menu pages |
+| Ctrl+Alt+R | Translate just one area: drag a box round it (Esc or right-click cancels; again for the whole screen) |
+| Ctrl+Alt+2 | 2D mode on/off: no 3D and no depth model, the lens in 2D (built-in output) for full sharpness; the TV picture settings and analogue filter still apply (one tone = 2D, two = 3D) |
 | Ctrl+Alt+C | Collect training frames on/off (two tones = on, one = off) |
 | Ctrl+Alt+V | Show only the shifted eye, flat, for tuning (two tones = on, one = off) |
 | Ctrl+Alt+PgUp / PgDn | game depth: more depth up close / in the distance |
@@ -188,8 +195,9 @@ They're kept at the end of the settings file as `[game: program.exe]` sections, 
 - Tray menu > **Quality / speed preset**: Quality, Balanced or Performance set the model, depth
   size, depth update rate, eye resolution and search steps in one go (for this game only, if it
   has its own settings). Quality uses Depth Anything 3 (best shape, most GPU), Balanced uses
-  ZipDepth HD (the default model) with the depth updated every frame, and Performance uses plain
-  ZipDepth, the fastest, at up to 30 depth updates a second.
+  ZipDepth HD (or, if you've trained one from your own frames, your sharper ZipDepth HD), and
+  Performance uses plain ZipDepth, the fastest. All three update depth up to 30 times a second,
+  which leaves the graphics card room for the game or browser.
 - **Ctrl+Alt+I** opens a small stats window: frame rate, depth updates and model time, StereoForge's
   time per frame, the weave rate, and what's in use. With a second monitor it opens there, because
   flat text on the Odyssey's 3D lens is hard to read.
@@ -381,6 +389,49 @@ It won't for games with anti-cheat.
 - Games with anti-cheat (Easy Anti-Cheat, BattlEye, EA Javelin, Vanguard, FACEIT) are spotted, and the
   keyboard hook is left off while they're on.
 
+## Live translation (Japanese and Korean games)
+
+Made for games that only came out in Japanese (or Korean), played in an emulator or on the PC:
+the text on screen is read on this PC and its English appears under it, kept in place as you
+move through menus. Turn it on with **Ctrl+Alt+L**; the TV menu's **TRANSLATE** page has the rest.
+
+- **Reading the screen.** PaddleOCR runs on the CPU (downloaded once from the TRANSLATE page's
+  **Status**, about 31 MB). **Reader upgrade** adds PP-OCRv6 (better on game menus) and the Korean
+  reader; with it, a Korean screen is read as Korean by itself, and a Japanese one as Japanese.
+  New text is read twice before it's translated (so a misread or a flicker isn't sent anywhere),
+  and pressing a controller button reads the screen half a second later.
+- **Translating.** **Translator**: GOOGLE (Google Translate's free web translator: no key, but
+  unofficial and limited at times; StereoForge waits and tries again when it says "too many
+  requests"), OFFLINE (Opus-MT on this PC, Japanese or Korean to English: no limits, nothing sent,
+  simpler English; about 340 MB from **Offline translator**), or MICROSOFT (Microsoft Translator
+  with your own key from Azure's free tier, 2 million characters a month; **Microsoft key** stores
+  the key from the clipboard, encrypted for your Windows account). On Google, the offline
+  translator steps in while Google is limiting requests. Translations are kept in
+  `models\translate\translations.txt`, so text seen before needs no request.
+- **Learning Japanese (or Korean).** Learning mode (Ctrl+Alt+J) puts furigana over the game's
+  kanji and romaji with each translation (MeCab with IPADIC, and JMdict for meanings), or romaja
+  under Korean. Word breakdown (Ctrl+Alt+K) lists the words on screen with readings and meanings.
+
+Only the text being translated is sent to Google or Microsoft (and nothing at all with OFFLINE).
+
+## Karaoke (TV menu, KARAOKE page)
+
+For sing-along videos in a browser (YouTube and the like):
+
+- **Mic** through your speakers or headphones, with **Mic volume** and **Echo** (off, room,
+  karaoke, hall), and **Music volume** for the browser's own sound.
+- **Lyrics from: ON SCREEN** reads a lyric video's own lyrics (or YouTube's captions) like live
+  translation does. **ONLINE + FILES** shows timed lyrics for the song Windows' media controls say is
+  playing: your own `.lrc` files in the `lyrics` folder first, then LRCLIB (lrclib.net, free and
+  community-made; only the song's name and artist are sent). **Lyrics version** switches between
+  everyone's timings for the song, and **Lyrics timing** moves them earlier or later.
+- **Song language** (Japanese or English), **Translation** and **Readings** (furigana and romaji, or
+  romaja for Korean lines).
+- **Remember songs**: the mic, echo, music volume and lyrics timing are kept for each song.
+
+StereoForge never includes lyrics: they come from the video itself, your own files, or LRCLIB at the
+time the song plays.
+
 ## Settings
 
 Tray menu > **Open settings file**. StereoForge notices when you save the file and uses it at
@@ -462,9 +513,18 @@ StereoForge is under the MIT licence (see `LICENSE`).
 StereoForge doesn't include any models; `get_files.bat` downloads them. Their licences differ:
 
 - Depth Anything 3 (Large, Base, Small, Metric Large) and Depth Anything V2 Small: Apache 2.0.
-- Depth Anything V2 Base and Large: CC BY-NC 4.0, non-commercial use only.
-- YOLO26 depth (made by `export_models.bat`): Ultralytics, AGPL-3.0.
 - ZipDepth (University of Bologna, ECCV 2026; included in the release zip, or made by `get_files.bat`): MIT.
+
+Live translation and karaoke (downloaded by StereoForge itself when you ask, each file checked by
+SHA-256; none included):
+
+- PaddleOCR (PP-OCRv5 and PP-OCRv6 text detection and recognition, the Japanese and Korean
+  recognisers): Apache 2.0. ONNX versions from GreatV/oar-ocr, PaddlePaddle and monkt/paddleocr-onnx.
+- Opus-MT Japanese-English and Korean-English (Helsinki-NLP): Apache 2.0; ONNX versions by Xenova.
+- MeCab (taku910/mecab, compiled in; `src\mecab\LICENSE-MeCab-BSD.txt`): BSD. IPADIC dictionary:
+  its own permissive licence. JMdict (EDRDG): CC BY-SA 4.0.
+- Google Translate (unofficial free web translator), Microsoft Translator (your own key) and LRCLIB
+  (lrclib.net): online services under their own terms.
 
 Also: ONNX Runtime and DirectML (MIT); Leia SR runtime (installed by the Odyssey 3D Hub, not
 included); ReShade (BSD 3-clause) for the add-on; Stereo Loom (MIT) by effcol and contributors,

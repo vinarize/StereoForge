@@ -1,4 +1,5 @@
 #include "config.h"
+#include "tvmenu.h"
 
 #include <windows.h>
 #include <algorithm>
@@ -10,6 +11,8 @@
 
 namespace
 {
+    std::wstring LowerAscii(std::wstring s) { for (wchar_t& c : s) if (c < 128) c = (wchar_t)towlower(c); return s; }
+
     FILE*      g_log = nullptr;
     std::mutex g_logMu;
 
@@ -52,6 +55,51 @@ std::string Narrow(const std::wstring& w)
     std::string s(n, '\0');
     WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)w.size(), &s[0], n, nullptr, nullptr);
     return s;
+}
+
+// Analogue filter choices, as written in the settings file.
+std::wstring AnalogStandardName(int i) { static const wchar_t* n[] = { L"ntsc", L"pal", L"secam" }; return n[i < 0 || i > 2 ? 1 : i]; }
+std::wstring AnalogSignalName(int i) { static const wchar_t* n[] = { L"rgb", L"component", L"svideo", L"composite", L"rf", L"vhs" }; return n[i < 0 || i > 5 ? 3 : i]; }
+std::wstring AnalogScanName(int i) { static const wchar_t* n[] = { L"none", L"soft", L"medium", L"hard" }; return n[i < 0 || i > 3 ? 0 : i]; }
+
+std::wstring PicModeName(int i) { static const wchar_t* n[] = { L"standard", L"vivid", L"cinema", L"game", L"custom" }; return n[i < 0 || i > 4 ? 0 : i]; }
+std::wstring PicTempName(int i) { static const wchar_t* n[] = { L"cool", L"normal", L"warm1", L"warm2" }; return n[i < 0 || i > 3 ? 1 : i]; }
+
+std::wstring SndModeName(int i) { static const wchar_t* n[] = { L"standard", L"music", L"movie", L"voice", L"custom" }; return n[i < 0 || i > 4 ? 0 : i]; }
+
+// Sound modes: bass, treble, clear voice, surround width, loudness.
+void Config::ApplySndMode(int mode)
+{
+    static const int kModes[4][5] = {
+        { 0, 0, 0, 0, 0 },      // Standard: as it comes
+        { 3, 2, 0, 1, 0 },      // Music: richer lows, airy highs, a little wider
+        { 4, 1, 1, 2, 0 },      // Movie: deep, wide, dialogue a touch clearer
+        { -2, 1, 2, 0, 0 } };   // Voice: speech forward, less boom
+    sndMode = std::clamp(mode, 0, 4);
+    if (sndMode == 4) return;   // Custom: keeps the values
+    const int* v = kModes[sndMode];
+    sndBass = v[0]; sndTreble = v[1]; sndVoice = v[2]; sndWidth = v[3]; sndLoudness = v[4] != 0;
+}
+
+// Picture modes: brightness, contrast, colour, tint, sharpness, colour temperature, gamma, black boost, noise reduction.
+void Config::ApplyPicMode(int mode)
+{
+    static const int kModes[4][9] = {
+        { 0, 0, 0, 0, 0, 1, 0, 0, 0 },          // Standard: as it comes
+        { 0, 12, 10, 0, 20, 0, 0, 1, 0 },       // Vivid: punchy, cool, crisp
+        { -2, -5, -5, 0, -10, 2, 1, 0, 1 },     // Cinema: softer, warm, deeper mid-tones
+        { 3, 5, 5, 0, 10, 1, -1, 1, 0 } };      // Game: a little brighter and crisper, shadows lifted
+    picMode = std::clamp(mode, 0, 4);
+    if (picMode == 4) return;   // Custom: keeps the values
+    const int* v = kModes[picMode];
+    picBrightness = v[0]; picContrast = v[1]; picColour = v[2]; picTint = v[3]; picSharpness = v[4];
+    picTemp = v[5]; picGamma = v[6]; picBlack = v[7]; picNr = v[8];
+}
+
+bool Config::PicNeutral() const
+{
+    return picBrightness == 0 && picContrast == 0 && picColour == 0 && picTint == 0 && picSharpness == 0 &&
+           picTemp == 1 && picGamma == 0 && picBlack == 0 && picNr == 0;
 }
 
 std::wstring ExeDir()
@@ -153,6 +201,87 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"soft_edges") softEdges = ToBool(val);
     else if (key == L"auto_convergence") autoConvergence = ToBool(val);
     else if (key == L"ai_gap_fill") aiGapFill = ToBool(val);
+    else if (key == L"analog_filter" || key == L"pal_filter") analogFilter = ToBool(val);
+    else if (key == L"analog_amount" || key == L"pal_amount") analogAmount = ToFloat(val, analogAmount);
+    else if (key == L"tv_skin") tvSkin = TvSkinFromSetting(val);
+    else if (key == L"tv_position") { const std::wstring v = Lower(val); tvPosition = v == L"centre" || v == L"center" ? 1 : v == L"right" ? 2 : 0; }
+    else if (key == L"tv_glass") { const std::wstring v = Lower(val); tvGlass = v == L"light" ? 0 : v == L"dark" ? 2 : 1; }
+    else if (key == L"tv_sounds") tvSounds = ToBool(val);
+    else if (key == L"tv_language")
+    {
+        static const wchar_t* codes[] = { L"auto", L"en", L"ja", L"es", L"fr", L"de", L"it", L"pt", L"zh-hans", L"zh-hant", L"ko" };
+        const std::wstring v = Lower(val);
+        tvLanguage = 0;
+        for (int i = 0; i < 11; ++i) if (v == codes[i]) tvLanguage = i;
+    }
+    else if (key == L"mode_2d") mode2d = ToBool(val);
+    else if (key == L"snd_mode")
+    {
+        const std::wstring v = Lower(val);
+        sndMode = v == L"music" ? 1 : v == L"movie" ? 2 : v == L"voice" ? 3 : v == L"custom" ? 4 : 0;
+    }
+    else if (key == L"snd_bass")     sndBass = (int)ToFloat(val, (float)sndBass);
+    else if (key == L"snd_treble")   sndTreble = (int)ToFloat(val, (float)sndTreble);
+    else if (key == L"snd_voice")    sndVoice = (int)ToFloat(val, (float)sndVoice);
+    else if (key == L"snd_width")    sndWidth = (int)ToFloat(val, (float)sndWidth);
+    else if (key == L"snd_loudness") sndLoudness = ToBool(val);
+    else if (key == L"tr_enabled") trEnabled = ToBool(val);
+    else if (key == L"tr_target")
+    {
+        static const wchar_t* codes[] = { L"en", L"ja", L"es", L"fr", L"de", L"it", L"pt", L"zh-hans", L"zh-hant", L"ko" };
+        const std::wstring v = Lower(val);
+        for (int i = 0; i < 10; ++i) if (v == codes[i]) trTarget = i;
+    }
+    else if (key == L"tr_source")
+    {
+        static const wchar_t* codes[] = { L"ja", L"en", L"zh", L"ko" };
+        const std::wstring v = Lower(val);
+        for (int i = 0; i < 4; ++i) if (v == codes[i]) trSource = i;
+    }
+    else if (key == L"tr_reader") { const std::wstring v = Lower(val); trReader = v == L"windows" ? 1 : 0; }
+    else if (key == L"tr_learn") trLearn = ToBool(val);
+    else if (key == L"tr_caption_place") { const std::wstring v = Lower(val); trCaption = v == L"bottom" ? 1 : v == L"top" ? 2 : 0; }
+    else if (key == L"tr_pixel_fonts") trPixel = ToBool(val);
+    else if (key == L"karaoke_mic_volume") karMicVolume = std::clamp(ToFloat(val, karMicVolume), 0.0f, 1.5f);
+    else if (key == L"karaoke_echo") { const std::wstring v = Lower(val); karEcho = v == L"off" ? 0 : v == L"room" ? 1 : v == L"hall" ? 3 : 2; }
+    else if (key == L"karaoke_song_language") karLang = Lower(val) == L"english" ? 1 : 0;
+    else if (key == L"karaoke_lyrics_from") karSource = Lower(val) == L"lrclib" ? 1 : 0;
+    else if (key == L"karaoke_translate") karTranslate = ToBool(val);
+    else if (key == L"karaoke_readings") karLearn = ToBool(val);
+    else if (key == L"karaoke_remember_songs") karRemember = ToBool(val);
+    else if (key == L"tr_engine") { const std::wstring v = Lower(val); trEngine = v == L"microsoft" ? 3 : v == L"offline" ? 1 : 2; }
+    else if (key == L"tr_key_microsoft") trKeyMicrosoft = val;
+    else if (key == L"tr_microsoft_region") trMsRegion = Lower(val) == L"global" ? L"" : Lower(val);
+    else if (key == L"tr_area") { const std::wstring v = Lower(val); trArea = v == L"bottom" || v == L"subtitles" ? 1 : 0; }
+    else if (key == L"tr_key") trKeyPlain = val;   // a key pasted in: stored encrypted (as Microsoft's) at once
+    else if (key == L"tr_key_deepl") {}
+    else if (key == L"tr_key_google") {}
+    else if (key == L"tr_key_secure") {}
+    else if (key == L"pic_mode")
+    {
+        const std::wstring v = Lower(val);
+        picMode = v == L"vivid" ? 1 : v == L"cinema" ? 2 : v == L"game" ? 3 : v == L"custom" ? 4 : 0;
+    }
+    else if (key == L"pic_brightness") picBrightness = (int)ToFloat(val, (float)picBrightness);
+    else if (key == L"pic_contrast")   picContrast = (int)ToFloat(val, (float)picContrast);
+    else if (key == L"pic_colour" || key == L"pic_color") picColour = (int)ToFloat(val, (float)picColour);
+    else if (key == L"pic_tint")       picTint = (int)ToFloat(val, (float)picTint);
+    else if (key == L"pic_sharpness")  picSharpness = (int)ToFloat(val, (float)picSharpness);
+    else if (key == L"pic_temp")
+    {
+        const std::wstring v = Lower(val);
+        picTemp = v == L"cool" ? 0 : v == L"warm1" ? 2 : v == L"warm2" ? 3 : 1;
+    }
+    else if (key == L"pic_gamma")      picGamma = (int)ToFloat(val, (float)picGamma);
+    else if (key == L"pic_black")      picBlack = (int)ToFloat(val, (float)picBlack);
+    else if (key == L"pic_nr")         picNr = (int)ToFloat(val, (float)picNr);
+    else if (key == L"analog_standard") { const std::wstring v = Lower(val); analogStandard = v == L"ntsc" ? 0 : v == L"secam" ? 2 : 1; }
+    else if (key == L"analog_signal")
+    {
+        const std::wstring v = Lower(val);
+        analogSignal = v == L"rgb" ? 0 : v == L"component" ? 1 : v == L"svideo" ? 2 : v == L"rf" ? 4 : v == L"vhs" ? 5 : 3;
+    }
+    else if (key == L"analog_scanlines") { const std::wstring v = Lower(val); analogScanlines = v == L"soft" ? 1 : v == L"medium" ? 2 : v == L"hard" ? 3 : 0; }
     else if (key == L"soft_every") softEvery = (int)ToFloat(val, (float)softEvery);
     else if (key == L"crop_size") cropSize = ToFloat(val, cropSize);
     else if (key == L"crop_every") cropEvery = (int)ToFloat(val, (float)cropEvery);
@@ -218,6 +347,22 @@ std::wstring Config::Get(const std::wstring& key) const
     if (key == L"crop_pass")    return cropPass ? L"true" : L"false";
     if (key == L"soft_edges")   return softEdges ? L"true" : L"false";
     if (key == L"sharpen_luma") return sharpenLuma ? L"true" : L"false";
+    if (key == L"analog_filter")    return analogFilter ? L"true" : L"false";
+    if (key == L"analog_amount")    return f(analogAmount, L"%.2f");
+    if (key == L"analog_standard")  return AnalogStandardName(analogStandard);
+    if (key == L"analog_signal")    return AnalogSignalName(analogSignal);
+    if (key == L"analog_scanlines") return AnalogScanName(analogScanlines);
+    if (key == L"mode_2d")          return mode2d ? L"true" : L"false";
+    if (key == L"pic_mode")         return PicModeName(picMode);
+    if (key == L"pic_brightness")   return std::to_wstring(picBrightness);
+    if (key == L"pic_contrast")     return std::to_wstring(picContrast);
+    if (key == L"pic_colour")       return std::to_wstring(picColour);
+    if (key == L"pic_tint")         return std::to_wstring(picTint);
+    if (key == L"pic_sharpness")    return std::to_wstring(picSharpness);
+    if (key == L"pic_temp")         return PicTempName(picTemp);
+    if (key == L"pic_gamma")        return std::to_wstring(picGamma);
+    if (key == L"pic_black")        return std::to_wstring(picBlack);
+    if (key == L"pic_nr")           return std::to_wstring(picNr);
     if (key == L"auto_convergence") return autoConvergence ? L"true" : L"false";
     if (key == L"roundness")    return f(roundness, L"%.2f");
     return {};
@@ -230,7 +375,8 @@ const std::vector<std::wstring>& Config::ProfileKeys()
         L"edge_sigma", L"steps", L"depth_max_rate", L"render_scale", L"swap_eyes", L"sbs", L"game_depth",
         L"keyboard_hook", L"game_depth_scale", L"game_depth_smoothing", L"gun_pop", L"gun_range",
         L"near_range", L"flat_top", L"flat_bottom", L"flat_rects", L"dominant_eye", L"edge_fade", L"hud_depth",
-        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"edge_smooth", L"motion_comp", L"real_depth", L"roundness", L"crop_pass", L"steady_edges", L"soft_edges", L"auto_convergence", L"mode" };
+        L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"edge_smooth", L"motion_comp", L"real_depth", L"roundness", L"crop_pass", L"steady_edges", L"soft_edges", L"auto_convergence", L"analog_filter", L"analog_standard", L"analog_signal", L"analog_scanlines", L"analog_amount",
+        L"mode_2d", L"pic_mode", L"pic_brightness", L"pic_contrast", L"pic_colour", L"pic_tint", L"pic_sharpness", L"pic_temp", L"pic_gamma", L"pic_black", L"pic_nr", L"mode" };
     return keys;
 }
 
@@ -292,6 +438,23 @@ void Config::Clamp()
     shiftSharpen = std::clamp(shiftSharpen, 0.0f, 1.0f);
     edgeGrow = std::clamp(edgeGrow, 0.0f, 4.0f);
     edgeSmooth = std::clamp(edgeSmooth, 0.0f, 4.0f);
+    analogAmount = std::clamp(analogAmount, 0.0f, 1.0f);
+    analogStandard = std::clamp(analogStandard, 0, 2);
+    analogSignal = std::clamp(analogSignal, 0, 5);
+    analogScanlines = std::clamp(analogScanlines, 0, 3);
+    tvSkin = std::clamp(tvSkin, 0, TvSkinCount() - 1);
+    trSource = 0; trTarget = 0;        // Japanese to English
+    if (trReader != 1) trReader = 0;   // (older "vision" or "auto": the offline reader)
+    tvPosition = std::clamp(tvPosition, 0, 2);
+    tvGlass = std::clamp(tvGlass, 0, 2);
+    tvLanguage = std::clamp(tvLanguage, 0, 10);
+    sndMode = std::clamp(sndMode, 0, 4); sndBass = std::clamp(sndBass, -10, 10); sndTreble = std::clamp(sndTreble, -10, 10);
+    sndVoice = std::clamp(sndVoice, 0, 2); sndWidth = std::clamp(sndWidth, 0, 2);
+    trTarget = std::clamp(trTarget, 0, 9); trSource = std::clamp(trSource, 0, 3); trEngine = trEngine == 3 || trEngine == 1 ? trEngine : 2; trArea = std::clamp(trArea, 0, 1);
+    picMode = std::clamp(picMode, 0, 4);
+    picBrightness = std::clamp(picBrightness, -50, 50); picContrast = std::clamp(picContrast, -50, 50);
+    picColour = std::clamp(picColour, -50, 50); picTint = std::clamp(picTint, -50, 50); picSharpness = std::clamp(picSharpness, -50, 50);
+    picTemp = std::clamp(picTemp, 0, 3); picGamma = std::clamp(picGamma, -3, 3); picBlack = std::clamp(picBlack, 0, 2); picNr = std::clamp(picNr, 0, 3);
 }
 
 std::vector<Config::Rect> Config::FlatRectList() const
@@ -389,9 +552,8 @@ bool Config::Save(const std::wstring& path) const
         "window_title = %s\n"
         "auto_start = %s\n"
         "\n"
-        "# Depth model: v3 (Depth Anything 3 Mono Large, best), v3base, v3small (Depth Anything 3),\n"
-        "# v2large, v2base, v2 (Depth Anything V2 Large / Base / Small), yolo26s, yolo26n (YOLO26 depth),\n"
-        "# zipdepth, zipdepthhd (ZipDepth: tiny, fast, sharp edges),\n"
+        "# Depth model: zipdepthsharp or zipdepthhd (ZipDepth HD: fast, sharp edges), zipdepth (smaller, faster),\n"
+        "# v3 (Depth Anything 3 Mono Large: the best depth, too slow for 60 fps), v2 (Depth Anything V2 Small),\n"
         "# or the path of another .onnx depth model.\n"
         "depth_model = %s\n"
         "# V3 Large input size: 252, 364, 518, 728 or 1036. Bigger = finer depth but slower.\n"
@@ -539,6 +701,75 @@ bool Config::Save(const std::wstring& path) const
         "# AI gap fill (beta): a small trained network redraws the strip of background beside near objects\n"
         "# that the flat picture never showed (instead of stretching what's beside it). Needs models\\gapnet.bin.\n"
         "ai_gap_fill = %s\n"
+        "# Analogue filter: the look of an analogue TV picture, the same in both eyes and still (no noise or\n"
+        "# dot crawl). Ctrl+Alt+F switches it. Standard: ntsc, pal or secam. Signal (how the colour travels):\n"
+        "# rgb, component, svideo, composite, rf (aerial) or vhs. Scanlines: none, soft, medium or hard.\n"
+        "# Amount: 0 to 1.\n"
+        "analog_filter = %s\n"
+        "analog_standard = %s\n"
+        "analog_signal = %s\n"
+        "analog_scanlines = %s\n"
+        "analog_amount = %.2f\n"
+        "# TV menu skin (Ctrl+Alt+N; tray menu > TV menu > Skin), by name: smoke, navy, green, amber,\n"
+        "# teletext, purple, silver, crimson, sakura, teal, graphite, rose gold, ice, sunset, neon.\n"
+        "tv_skin = %s\n"
+        "# TV menu: where it sits (left, centre, right), how dark its glass is (light, medium, dark), soft sounds.\n"
+        "tv_position = %s\n"
+        "tv_glass = %s\n"
+        "tv_sounds = %s\n"
+        "# TV menu language: auto (Japanese for the Japanese skins, otherwise English), en, ja, es, fr, de, it, pt,\n"
+        "# zh-hans, zh-hant or ko.\n"
+        "tv_language = %s\n"
+        "# TV sound settings (TV menu: SOUND pages). Volume, mute and balance are Windows' own. Bass, treble\n"
+        "# and the effects need Equalizer APO (free) installed: StereoForge writes stereoforge.txt for it.\n"
+        "# snd_mode: standard, music, movie, voice or custom. Bass and treble: -10 to 10. snd_voice (clear\n"
+        "# voice) and snd_width (surround width): 0 off, 1, 2. snd_loudness: true or false.\n"
+        "snd_mode = %s\n"
+        "snd_bass = %d\n"
+        "snd_treble = %d\n"
+        "snd_voice = %d\n"
+        "snd_width = %d\n"
+        "snd_loudness = %s\n"
+        "# Live translation (Ctrl+Alt+L; TV menu: TRANSLATE page), made for Japanese-only games: Japanese text\n"
+        "# on screen read on this PC (PaddleOCR, downloaded once into models\\translate) and translated into\n"
+        "# English by Google Translate (free, online, no key; unofficial, so it may be limited at times).\n"
+        "# tr_area: screen (the whole game) or bottom. tr_engine: offline (Opus-MT on this PC: Japanese and Korean\n"
+        "# to English, no limits, simpler English), google (free, no key, limited at times) or\n"
+        "# microsoft (Microsoft Translator with your own key; Azure's free tier is 2 million characters a\n"
+        "# month). To add a key: paste it here as tr_key = <key> and save; it's stored encrypted for your\n"
+        "# Windows account (tr_key_microsoft). tr_microsoft_region: your Translator resource's region\n"
+        "# (e.g. australiaeast), or global.\n"
+        "# tr_reader: offline (PaddleOCR) or windows (Windows' text recognition).\n"
+        "# tr_learn: learning mode, furigana over the kanji and romaji with each translation (Ctrl+Alt+J).\n"
+        "# tr_caption_place: under (each translation just below its text), bottom or top (one bar).\n"
+        "# tr_pixel_fonts: smooth retro pixel text a little before Windows' reader reads it.\n"
+        "tr_enabled = %s\n"
+        "tr_area = %s\n"
+        "tr_engine = %s\n"
+        "tr_key_microsoft = %s\n"
+        "tr_microsoft_region = %s\n"
+        "tr_reader = %s\n"
+        "tr_learn = %s\n"
+        "tr_caption_place = %s\n"
+        "tr_pixel_fonts = %s\n"
+        "# TV picture settings, like a TV's own picture menu (TV menu: PICTURE and ADVANCED pages), on the\n"
+        "# finished picture, the same in both eyes. pic_mode: standard, vivid, cinema, game or custom (the\n"
+        "# modes set the values below; changing one makes it custom). Brightness, contrast, colour, tint and\n"
+        "# sharpness: -50 to 50 (0 = as it comes). pic_temp: cool, normal, warm1 or warm2. pic_gamma: -3 to 3.\n"
+        "# pic_black (black level boost): 0 off, 1 low, 2 high. pic_nr (noise reduction): 0 off to 3 high.\n"
+        "# 2D mode (Ctrl+Alt+2): no 3D and no depth model; the lens goes to 2D (built-in output) for full\n"
+        "# sharpness, and the TV picture settings and analogue filter still apply.\n"
+        "mode_2d = %s\n"
+        "pic_mode = %s\n"
+        "pic_brightness = %d\n"
+        "pic_contrast = %d\n"
+        "pic_colour = %d\n"
+        "pic_tint = %d\n"
+        "pic_sharpness = %d\n"
+        "pic_temp = %s\n"
+        "pic_gamma = %d\n"
+        "pic_black = %d\n"
+        "pic_nr = %d\n"
         "# Minutes with 3D off before the depth model is unloaded to free graphics memory (0 = never).\n"
         "idle_unload_minutes = %d\n"
         "\n"
@@ -549,8 +780,34 @@ bool Config::Save(const std::wstring& path) const
         nearRange, flatTop, flatBottom, Narrow(flatRects).c_str(), srLatency, Narrow(srPath).c_str(), b(showStats),
         dominantEye == 1 ? "left" : dominantEye == 2 ? "right" : "none", dominance, gapFill, shiftSharpen, edgeGrow, edgeSmooth, edgeFade, hudDepth, ghostReduce, sbsTab ? "tab" : "sbs", b(motionComp), b(steadyEdges), mode == 1 ? "game" : mode == 2 ? "video" : mode == 3 ? "auto" : "custom", b(collectFrames), collectEvery,
         b(realDepth), Narrow(realDepthModel).c_str(), roundness, ipdMm, screenWidthMm, realDepthEvery,
-        b(cropPass), cropSize, cropEvery, b(softEdges), softEvery, b(autoConvergence), b(aiGapFill),
+        b(cropPass), cropSize, cropEvery, b(softEdges), softEvery, b(autoConvergence), b(aiGapFill), b(analogFilter), Narrow(AnalogStandardName(analogStandard)).c_str(), Narrow(AnalogSignalName(analogSignal)).c_str(),
+        Narrow(AnalogScanName(analogScanlines)).c_str(), analogAmount, Narrow(LowerAscii(TvSkinShort(tvSkin))).c_str(),
+        tvPosition == 1 ? "centre" : tvPosition == 2 ? "right" : "left", tvGlass == 0 ? "light" : tvGlass == 2 ? "dark" : "medium", b(tvSounds),
+        [&] { static const char* c[] = { "auto", "en", "ja", "es", "fr", "de", "it", "pt", "zh-hans", "zh-hant", "ko" }; return c[std::clamp(tvLanguage, 0, 10)]; }(),
+        Narrow(SndModeName(sndMode)).c_str(), sndBass, sndTreble, sndVoice, sndWidth, b(sndLoudness),
+        b(trEnabled), trArea == 1 ? "bottom" : "screen", trEngine == 3 ? "microsoft" : trEngine == 1 ? "offline" : "google", Narrow(trKeyMicrosoft).c_str(), trMsRegion.empty() ? "global" : Narrow(trMsRegion).c_str(), trReader == 1 ? "windows" : "offline", b(trLearn), trCaption == 1 ? "bottom" : trCaption == 2 ? "top" : "under", b(trPixel),
+        b(mode2d), Narrow(PicModeName(picMode)).c_str(), picBrightness, picContrast, picColour, picTint, picSharpness,
+        Narrow(PicTempName(picTemp)).c_str(), picGamma, picBlack, picNr,
         idleUnloadMinutes, gpuIndex);
+
+    fprintf(f,
+        "\n"
+        "# Karaoke (TV menu, KARAOKE page): the mic's volume through the speakers (0 to 1.5), its echo\n"
+        "# (off, room, karaoke or hall), and whether each song's settings are remembered (karaoke_songs.txt).\n"
+        "karaoke_mic_volume = %.2f\n"
+        "karaoke_echo = %s\n"
+        "karaoke_remember_songs = %s\n"
+        "# The songs' language: japanese (furigana and romaji on the lyrics, with English) or english\n"
+        "# (each line in Japanese, with readings and romaji, for learning Japanese).\n"
+        "karaoke_song_language = %s\n"
+        "# Furigana, readings and romaji with the lyrics (false: just the translation).\n"
+        "karaoke_readings = %s\n"
+        "# Where the lyrics come from: screen (the video's own on-screen lyrics) or lrclib (timed lyrics\n"
+        "# from lrclib.net for the song Windows' media controls say is playing).\n"
+        "karaoke_lyrics_from = %s\n"
+        "# Online lyrics: each line translated too (English songs into Japanese, Japanese songs into English).\n"
+        "karaoke_translate = %s\n",
+        karMicVolume, karEcho == 0 ? "off" : karEcho == 1 ? "room" : karEcho == 3 ? "hall" : "karaoke", b(karRemember), karLang == 1 ? "english" : "japanese", b(karLearn), karSource == 1 ? "lrclib" : "screen", b(karTranslate));
 
     if (!extraLines.empty())
     {
@@ -580,14 +837,13 @@ bool Config::Save(const std::wstring& path) const
 
 void Config::ApplyMode(bool video)
 {
-    // Game: what costs a lot of graphics time off, and the depth model capped
-    // (motion compensation keeps depth on moving things in between). Video:
-    // everything for the best picture.
+    // Game: what costs a lot of graphics time off; the depth model on every frame,
+    // like video. Video: everything for the best picture.
     realDepth   = video;
-    cropPass    = video;
+    cropPass    = false;   // close-up depth: no measurable gain on real stereo footage (v57n pruning pass), so off in both
     softEdges   = video;
     steadyEdges = true;
     motionComp  = true;
     autoConvergence = true;   // close-ups come out no further than wide shots, in both
-    depthMaxRate = video ? 0 : 30;
+    depthMaxRate = 30;   // depth updated up to 30 times a second in both (leaves the graphics card room for the game or browser)
 }

@@ -12,8 +12,8 @@ struct Config
     std::wstring windowTitle = L"Phantom Blade";
     bool  autoStart   = true;     // start 3D as soon as that window appears
 
-    // Depth model: "v3" (Depth Anything 3 Mono Large), "v3base", "v3small", "v2large", "v2base",
-    // "v2" (Depth Anything V2 Small), "yolo26n" / "yolo26s" (Ultralytics YOLO26 depth),
+    // Depth model: "zipdepthhd" / "zipdepthsharp" (ZipDepth HD), "zipdepth" (672 x 384),
+    // "v3" (Depth Anything 3 Mono Large), "v2" (Depth Anything V2 Small, the fallback),
     // or a path to another .onnx file (relative to StereoForge.exe's folder).
     std::wstring depthModel = L"zipdepthhd";   // ZipDepth HD: fast, sharp edges, MIT (in the release zip)
     int   v3Size      = 364;      // V3 input size: 252, 364, 518, 728 or 1036 (bigger = finer, slower)
@@ -31,7 +31,7 @@ struct Config
     float temporal    = 0.35f;    // 0..0.9 depth smoothing between frames (less flicker, more lag)
     float edgeSigma   = 0.08f;    // how strongly depth edges snap to colour edges (smaller = sharper)
     int   steps       = 48;       // parallax search steps (quality vs speed)
-    int   depthMaxRate = 0;       // most depth updates a second (0 = every frame); lower leaves more GPU for the game
+    int   depthMaxRate = 30;      // most depth updates a second (0 = every frame); lower leaves more GPU for the game (and the browser)
     float renderScale = 1.0f;     // per-eye resolution relative to the game (0.5 = half)
     bool  swapEyes    = false;
 
@@ -113,6 +113,66 @@ struct Config
     bool  autoConvergence = true;    // automatic pop-out: keeps the main subject the same way out of the screen in every shot (AI depth)
     float gapFill = 0.0f;      // 0..1: gaps behind objects filled from the background instead of stretched (off by default)
     float shiftSharpen = 0.4f;   // 0..1: light sharpening of the shifted eye(s)
+    // Analogue filter (Picture extras > Analogue filter): the look of an analogue TV picture,
+    // identical in both eyes and still (no noise, no dot crawl), so it adds nothing between the eyes.
+    bool  analogFilter = false;
+    int   analogStandard = 1;    // 0 NTSC, 1 PAL, 2 SECAM
+    int   analogSignal = 3;      // 0 RGB, 1 component, 2 S-Video, 3 composite, 4 RF (aerial), 5 VHS tape
+    int   analogScanlines = 0;   // 0 none, 1 soft, 2 medium, 3 hard
+    float analogAmount = 1.0f;   // 0..1: how much of it
+    int   tvSkin = 0;            // the TV menu's skin (see tvmenu.cpp); the same for every game
+    int   tvPosition = 0;        // TV menu: 0 left, 1 centre, 2 right
+    int   tvGlass = 1;           // TV menu glass: 0 light, 1 medium, 2 dark
+    bool  tvSounds = true;       // TV menu: soft sounds when moving and changing
+    int   tvLanguage = 0;        // TV menu language: 0 automatic (Windows' language), 1 English .. 10 Korean (see tvmenu.h)
+    bool  picDemo = false;       // (not saved) demo split: TV picture settings on the right half only
+    bool  mode2d = false;        // 2D mode: no 3D (no depth model), the lens in 2D; the TV picture settings and filters still apply
+
+    // TV sound settings (the same for every game). Bass, treble and the effects need Equalizer APO (see audio.h).
+    int   sndMode = 0;           // 0 Standard, 1 Music, 2 Movie, 3 Voice, 4 Custom
+    int   sndBass = 0, sndTreble = 0;   // -10..+10 (1.2 dB a step)
+    int   sndVoice = 0;          // clear voice: 0 off, 1 low, 2 high
+    int   sndWidth = 0;          // surround width: 0 off, 1 wide, 2 wider
+    bool  sndLoudness = false;   // fuller lows and highs (for listening quietly)
+    void  ApplySndMode(int mode);
+
+    // Live translation (TV menu: TRANSLATE page; Ctrl+Alt+L). The same for every game.
+    // Made first of all for Japanese-only games: Japanese to English by default.
+    bool  trEnabled = false;
+    int   trSource = 0;          // from: 0 Japanese, 1 English, 2 Chinese, 3 Korean
+    int   trTarget = 0;          // into: 0 English, 1 Japanese, 2 Spanish, 3 French, 4 German, 5 Italian, 6 Portuguese, 7/8 Chinese, 9 Korean
+    int   trEngine = 2;          // the translator: 1 offline (Opus-MT), 2 Google Translate (free web translator, no key), 3 Microsoft Translator (own key)
+    std::wstring trKeyMicrosoft; // the Microsoft Translator key, encrypted for this Windows user (tr_key_microsoft)
+    std::wstring trMsRegion;     // its Azure resource's region (empty: a global resource)
+    int   trArea = 0;            // 0 the whole game picture, 1 its lower part (where dialogue boxes usually are)
+    int   trReader = 0;          // what reads the screen: 0 the offline reader (PaddleOCR), 1 Windows' text recognition
+    bool  trLearn = false;       // learning mode: furigana and romaji with each translation (Ctrl+Alt+J)
+    int   trCaption = 0;         // where the English goes: 0 under each piece of Japanese, 1 a bar at the bottom, 2 at the top
+    bool  trPixel = true;        // smooth pixel fonts a little before reading (retro games)
+
+    // Karaoke (TV menu KARAOKE page). The mic itself always starts off.
+    float karMicVolume = 0.7f;   // the mic through the speakers, 0..1.5
+    int   karEcho = 2;           // 0 off, 1 room, 2 karaoke, 3 hall
+    int   karLang = 0;           // the song's language: 0 Japanese (readings on its lyrics, English), 1 English (each line in Japanese with readings and romaji)
+    int   karSource = 0;         // where the lyrics come from: 0 the video itself (read off the screen), 1 LRCLIB (timed lyrics online)
+    bool  karTranslate = false;  // online lyrics: each line translated too (English songs into Japanese, Japanese songs into English)
+    bool  karLearn = true;       // furigana, readings and romaji with the lyrics (off: just the translation)
+    bool  karRemember = true;    // remember mic, echo and music volume for each song (by its window title)
+    std::wstring trKeyPlain;     // (not saved) an API key just pasted into the settings file as tr_key
+    std::wstring trKeyDeepl;     // the DeepL key, encrypted for this Windows user (tr_key_deepl)
+    std::wstring trKeyGoogle;    // the Google key, the same way (tr_key_google)
+    const std::wstring& TrKeyFor(int engine) const { static const std::wstring none; return engine == 1 ? trKeyDeepl : engine == 2 ? trKeyGoogle : none; }
+
+    // TV picture settings, like a TV's own picture menu: on the finished picture, the same in both eyes.
+    // Values -50..+50 (0 = as it comes). Picture mode sets them all; changing one makes it Custom.
+    int   picMode = 0;           // 0 Standard, 1 Vivid, 2 Cinema, 3 Game, 4 Custom
+    int   picBrightness = 0, picContrast = 0, picColour = 0, picTint = 0, picSharpness = 0;
+    int   picTemp = 1;           // 0 Cool, 1 Normal, 2 Warm 1, 3 Warm 2
+    int   picGamma = 0;          // -3..+3 (+ = darker mid-tones, like a cinema gamma)
+    int   picBlack = 0;          // black level boost: 0 Off, 1 Low, 2 High
+    int   picNr = 0;             // noise reduction (within each frame): 0 Off, 1 Low, 2 Medium, 3 High
+    void  ApplyPicMode(int mode);   // Standard / Vivid / Cinema / Game set the values above
+    bool  PicNeutral() const;       // all as it comes (nothing to do)
     bool  sharpenLuma = true;    // sharpen brightness only, not each colour channel (no colour fringes; won the bench)
     float edgeSmooth = 0.5f;     // AI depth: smoothed up and down by this many depth-model rows (steadier outlines). 0.5 measured best on real stereo footage
     float edgeGrow = 1.4f;       // AI depth: near edges grown by this many depth-model pixels, so an object's outline moves with it
@@ -146,6 +206,12 @@ struct Config
 };
 
 std::wstring ExeDir();
+std::wstring AnalogStandardName(int i);   // analogue filter choices as written in the settings file
+std::wstring AnalogSignalName(int i);
+std::wstring AnalogScanName(int i);
+std::wstring PicModeName(int i);   // TV picture settings, as written in the settings file
+std::wstring PicTempName(int i);
+std::wstring SndModeName(int i);   // TV sound modes, as written in the settings file
 std::wstring Widen(const std::string& s);
 std::string  Narrow(const std::wstring& s);
 

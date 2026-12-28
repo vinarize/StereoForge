@@ -190,3 +190,46 @@ bool ModelDownload::Verify(const std::wstring& part)
     }
     return true;
 }
+
+// Hugging Face publishes each large file's SHA-256 and size in the headers of its download
+// link (X-Linked-ETag, X-Linked-Size), before the redirect to its file store.
+bool HuggingFaceFileInfo(const std::wstring& url, std::string& sha256Hex, unsigned long long& size)
+{
+    sha256Hex.clear();
+    size = 0;
+    URL_COMPONENTS uc{};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t host[256] = L"", path[2048] = L"";
+    uc.lpszHostName = host; uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = path; uc.dwUrlPathLength = 2048;
+    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS) return false;
+    bool ok = false;
+    HINTERNET s = WinHttpOpen(L"StereoForge", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET c = s ? WinHttpConnect(s, host, uc.nPort, 0) : nullptr;
+    HINTERNET r = c ? WinHttpOpenRequest(c, L"HEAD", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+    if (r)
+    {
+        DWORD noRedirect = WINHTTP_DISABLE_REDIRECTS;
+        WinHttpSetOption(r, WINHTTP_OPTION_DISABLE_FEATURE, &noRedirect, sizeof(noRedirect));
+        WinHttpSetTimeouts(r, 8000, 8000, 10000, 10000);
+        if (WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(r, nullptr))
+        {
+            wchar_t buf[256];
+            DWORD len = sizeof(buf);
+            if (WinHttpQueryHeaders(r, WINHTTP_QUERY_CUSTOM, L"X-Linked-ETag", buf, &len, WINHTTP_NO_HEADER_INDEX))
+            {
+                std::string v;
+                for (const wchar_t* p = buf; *p; ++p)
+                    if ((*p >= L'0' && *p <= L'9') || (*p >= L'a' && *p <= L'f')) v += (char)*p;
+                if (v.size() == 64) { sha256Hex = v; ok = true; }
+            }
+            len = sizeof(buf);
+            if (WinHttpQueryHeaders(r, WINHTTP_QUERY_CUSTOM, L"X-Linked-Size", buf, &len, WINHTTP_NO_HEADER_INDEX))
+                size = wcstoull(buf, nullptr, 10);
+        }
+    }
+    if (r) WinHttpCloseHandle(r);
+    if (c) WinHttpCloseHandle(c);
+    if (s) WinHttpCloseHandle(s);
+    return ok;
+}

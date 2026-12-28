@@ -4,6 +4,7 @@
 
 #include <cstring>
 #include <vector>
+#include <d3dcompiler.h>
 
 namespace
 {
@@ -312,6 +313,64 @@ bool SRDirect::Present(const RECT& area, ID3D11Texture2D* sbs, ID3D11ShaderResou
     m_ctx->PSSetShaderResources(0, 8, noSrv);
     // Once per screen refresh. (Without the vsync, some games let this run
     // hundreds of times a second: wasted work with nothing gained.)
+    m_swap->Present(1, 0);
+    return true;
+}
+
+// 2D mode: a full-screen triangle that draws the left eye's picture (the
+// texture's left half; sRGB views on both sides keep the colours exact).
+bool SRDirect::EnsureBlit()
+{
+    if (m_blitPs) return true;
+    static const char kSrc[] =
+        "Texture2D t : register(t0); SamplerState s : register(s0);\n"
+        "struct V { float4 p : SV_Position; float2 uv : TEXCOORD0; };\n"
+        "V VS(uint id : SV_VertexID) { V o; o.uv = float2((id << 1) & 2, id & 2); o.p = float4(o.uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
+        "float4 PS(V i) : SV_Target { return float4(t.SampleLevel(s, float2(i.uv.x * 0.5, i.uv.y), 0).rgb, 1); }\n";
+    ComPtr<ID3DBlob> vs, ps, err;
+    if (FAILED(D3DCompile(kSrc, sizeof(kSrc) - 1, "blit", nullptr, nullptr, "VS", "vs_5_0", 0, 0, vs.GetAddressOf(), err.GetAddressOf())) ||
+        FAILED(D3DCompile(kSrc, sizeof(kSrc) - 1, "blit", nullptr, nullptr, "PS", "ps_5_0", 0, 0, ps.GetAddressOf(), err.GetAddressOf())) ||
+        FAILED(m_dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, m_blitVs.GetAddressOf())) ||
+        FAILED(m_dev->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, m_blitPs.GetAddressOf())))
+    {
+        m_error = "the 2D picture shader didn't compile";
+        m_blitVs.Reset(); m_blitPs.Reset();
+        return false;
+    }
+    D3D11_SAMPLER_DESC sd{};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    m_dev->CreateSamplerState(&sd, m_blitSampler.GetAddressOf());
+    return true;
+}
+
+bool SRDirect::Present2D(const RECT& area, ID3D11ShaderResourceView* sbsSrv)
+{
+    if (!m_dev || !sbsSrv) return false;
+    const UINT w = UINT(area.right - area.left), h = UINT(area.bottom - area.top);
+    if (!EnsureWindow(area) || !EnsureSwapChain(w, h) || !EnsureBlit())
+    {
+        if (!m_error.empty()) Log("SR: %s", m_error.c_str());
+        return false;
+    }
+    SetLens(false);   // a plain 2D picture: the lens out of the way, full sharpness
+    ID3D11RenderTargetView* rtv = m_rtv.Get();
+    m_ctx->OMSetRenderTargets(1, &rtv, nullptr);
+    D3D11_VIEWPORT vp{ 0, 0, float(w), float(h), 0, 1 };
+    m_ctx->RSSetViewports(1, &vp);
+    m_ctx->IASetInputLayout(nullptr);
+    m_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    m_ctx->VSSetShader(m_blitVs.Get(), nullptr, 0);
+    m_ctx->PSSetShader(m_blitPs.Get(), nullptr, 0);
+    ID3D11SamplerState* smp = m_blitSampler.Get();
+    m_ctx->PSSetSamplers(0, 1, &smp);
+    m_ctx->PSSetShaderResources(0, 1, &sbsSrv);
+    m_ctx->Draw(3, 0);
+    ID3D11RenderTargetView* none = nullptr;
+    m_ctx->OMSetRenderTargets(1, &none, nullptr);
+    ID3D11ShaderResourceView* noSrv[1] = {};
+    m_ctx->PSSetShaderResources(0, 1, noSrv);
     m_swap->Present(1, 0);
     return true;
 }

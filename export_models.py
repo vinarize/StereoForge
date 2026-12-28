@@ -1,7 +1,5 @@
-"""Makes the extra depth models StereoForge can use, as ONNX files in models\\.
+"""Makes the ZipDepth models StereoForge uses, as ONNX files in models\\.
 
-  yolo26n_depth.onnx         Ultralytics YOLO26n depth (AGPL-3.0), 768 x 768
-  yolo26s_depth.onnx         Ultralytics YOLO26s depth (AGPL-3.0), 768 x 768
   zipdepth_672x384.onnx      ZipDepth (MIT, University of Bologna), 672 x 384
   zipdepth_1024x576.onnx     ZipDepth HD, 1024 x 576
 
@@ -21,22 +19,9 @@ MODELS = os.path.join(ROOT, "models")
 WORK = os.path.join(ROOT, "export_work")
 os.makedirs(MODELS, exist_ok=True)
 os.makedirs(WORK, exist_ok=True)
-os.chdir(WORK)   # Ultralytics downloads its weights into the working folder
+os.chdir(WORK)
 
 failed = []
-
-
-def yolo(size):
-    dst = os.path.join(MODELS, f"yolo26{size}_depth.onnx")
-    if os.path.exists(dst):
-        print(f"{dst} already there")
-        return
-    from ultralytics import YOLO
-    print(f"\n=== YOLO26{size} depth ===")
-    model = YOLO(f"yolo26{size}-depth.pt")   # downloaded from Ultralytics on first use
-    out = model.export(format="onnx", imgsz=768, opset=17, simplify=True, device="cpu")
-    shutil.move(str(out), dst)
-    print(f"Saved {dst}")
 
 
 def zipdepth():
@@ -68,7 +53,7 @@ def zipdepth():
     shutil.copy(os.path.join(src, "LICENSE"), os.path.join(MODELS, "ZipDepth_LICENSE.txt"))
 
 
-for name, job in (("YOLO26n depth", lambda: yolo("n")), ("YOLO26s depth", lambda: yolo("s")), ("ZipDepth", zipdepth)):
+for name, job in (("ZipDepth", zipdepth),):
     try:
         job()
     except Exception:
