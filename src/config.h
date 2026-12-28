@@ -15,7 +15,7 @@ struct Config
     // Depth model: "zipdepthhd" / "zipdepthsharp" (ZipDepth HD), "zipdepth" (672 x 384),
     // "v3" (Depth Anything 3 Mono Large), "v2" (Depth Anything V2 Small, the fallback),
     // or a path to another .onnx file (relative to StereoForge.exe's folder).
-    std::wstring depthModel = L"zipdepthhd";   // ZipDepth HD: fast, sharp edges, MIT (in the release zip)
+    std::wstring depthModel = L"auto";   // auto: ZipDepth HD (MIT, in the release zip), or your ZipDepth HD Sharp if it is in models
     int   v3Size      = 364;      // V3 input size: 252, 364, 518, 728 or 1036 (bigger = finer, slower)
     int   depthWidth  = 518;      // V2 / other models: input width (multiple of 14)
     int   depthSquare = 0;        // other models: square input of this size (0 = keep the picture's shape)

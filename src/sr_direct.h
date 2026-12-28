@@ -27,6 +27,11 @@ public:
     const std::string& Error() const { return m_error; }
     const std::wstring& VersionNote() const { return m_versionNote; }   // set when the Leia runtime is one StereoForge wasn't tested with
     // Refreshes ahead the eye tracking predicts (1..3); used from the next weaver.
+    // Is Leia's 3D runtime on this PC (a glasses-free 3D monitor's software)? Loads it if so.
+    bool HasRuntime() { return LoadRuntime(); }
+    // For 2D only (no 3D monitor): StereoForge's own output window, no Leia runtime needed.
+    void InitPlain(ID3D11Device* device, ID3D11DeviceContext* context) { if (!m_dev) { m_dev = device; m_ctx = context; } }
+    bool Has3D() const { return m_srContext != nullptr; }
     // A folder to look in first for Leia's runtime (the sr_path setting).
     void SetRuntimeFolder(const std::wstring& folder) { m_userFolder = folder; }
     void SetLatency(int frames) { if (frames != m_latency) { m_latency = frames; DestroyWeaver(); } }

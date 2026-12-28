@@ -96,6 +96,7 @@ namespace
         ID_TR_CAPTION_FIRST = 1830, // + 0 under the text, 1 bottom, 2 top
         ID_TR_PIXEL = 1835,
         ID_TR_LEARN = 1845, ID_TR_WORDS = 1846, ID_TR_AREA = 1847,
+        ID_DL_3D = 1850, ID_DL_3D_ALL = 1851,   // Tools: download the 3D models (the essentials, or every one)
         ID_TR_READER_FIRST = 1840,  // + 0 the offline reader, 1 Windows'
         ID_SAVE_FRAME = 800, ID_TEST, ID_CAPTURES, ID_RESHADE_CHECK,
         ID_PICK_FIRST = 900,        // + index into g.pick (up to 16)
@@ -168,6 +169,10 @@ namespace
         float karOffset = 0.0f;         // this song's lyrics timing, seconds (remembered per song)
         std::wstring karShown;          // the lyrics on screen now
         bool karSaving = false;
+        std::wstring modelKey;          // the model in use (depth_model "auto" picks it)
+        bool has3D = true;              // Leia's 3D runtime is on this PC (a glasses-free 3D monitor)
+        std::vector<std::wstring> dlQueue;   // Tools > Download 3D models: the models still to come
+        bool dlBundle = false;          // a Tools > Download 3D models download is going
         int trWant = 1;                 // what the download gets: 1 the Japanese reader, 2 the Korean reader, 4 the offline translator
         // The TV menu and caption drawn into the 3D picture: what was last handed to the renderer.
         unsigned ovTvSeq = ~0u, ovCapSeq = ~0u;
@@ -606,6 +611,7 @@ namespace
     void BringToFront(HWND h);
     void SetKeyboardHook(bool on);
     bool StartDepth();
+    void SaveSettings();
     void UpdateRealDepth(bool offerDownload);
     void UpdateCrop();
     void UpdateSoft(bool offerDownload);
@@ -616,16 +622,29 @@ namespace
         Step("starting 3D");
         if (!target || target == g.hwnd) return;
         if (g.testPattern) StopTestPattern();
-        if (g.depthUnloaded)
+        if (g.depthUnloaded && !g.cfg.mode2d)
         {
             g.depthUnloaded = false;
-            Log("Depth: loading the model again (it was unloaded while 3D was off)");
+            Log("Depth: loading the model again (it was unloaded while 3D was off, or 2D was on)");
             StartDepth();
             UpdateRealDepth(false);
             UpdateSoft(false);
         }
         g.direct = false;
-        if (g.cfg.output == L"direct")
+        // No 3D monitor (no Leia runtime): 2D, on StereoForge's own output (no 3D software needed).
+        if (!g.has3D && !g.cfg.mode2d && g.cfg.output == L"direct")
+        {
+            g.cfg.mode2d = g.base.mode2d = true;
+            SaveSettings();
+            Notify(L"No 3D monitor found, so it's shown in 2D: picture settings, filters, translation and karaoke all work. "
+                   L"(With a glasses-free 3D monitor, install its software and switch 2D mode off.)");
+        }
+        if (g.cfg.mode2d && g.cfg.output == L"direct" && !g.sr.Init(g.renderer.Device(), g.renderer.Context()))
+        {
+            g.sr.InitPlain(g.renderer.Device(), g.renderer.Context());
+            g.direct = true;
+        }
+        else if (g.cfg.output == L"direct")
         {
             if (g.sr.Init(g.renderer.Device(), g.renderer.Context())) g.direct = true;
             else
@@ -821,18 +840,20 @@ namespace
         int fixedW = 0, fixedH = 0;   // a model made for one input size (known in advance, for the warm-up)
     };
     const ModelInfo kModels[] = {
-        { L"v3",      L"da3_mono_large_fp16.onnx",           L"Depth Anything 3 Large (best)", DepthNorm::ImageNet, DepthOutput::Disparity, -1  },
-        { L"v2",      L"depth_anything_v2_small_fp16.onnx",  L"Depth Anything V2 Small",       DepthNorm::ImageNet, DepthOutput::Disparity, 0   },
-        // ZipDepth (University of Bologna, MIT): tiny and fast, distilled from
-        // Depth Anything V2 Large, with sharp edges. Made for one size each.
-        { L"zipdepth",   L"zipdepth_672x384.onnx",           L"ZipDepth (fast, sharp edges)",  DepthNorm::Unit,     DepthOutput::Disparity, 0, 672, 384 },
+        // ZipDepth HD (University of Bologna, MIT): small and fast, distilled from Depth Anything V2
+        // Large, with sharp edges; made for 1024x576. The one model in the release zip.
         { L"zipdepthhd", L"zipdepth_1024x576.onnx",          L"ZipDepth HD",                   DepthNorm::Unit,     DepthOutput::Disparity, 0, 1024, 576 },
-        // ZipDepth HD fine-tuned on frames from your own games and videos, with
-        // Depth Anything V2 (run at high resolution) as the teacher: keeps thin
-        // things (strands of hair, poles) whole. Same speed. Made locally, not downloaded.
+        // ZipDepth HD fine-tuned locally on your own frames (keeps strands of hair and poles whole).
+        // Personal: never in the release. Used instead of ZipDepth HD whenever it's in the models folder.
         { L"zipdepthsharp", L"zipdepth_sharp_1024x576.onnx", L"ZipDepth HD Sharp (fine detail)", DepthNorm::Unit,   DepthOutput::Disparity, 0, 1024, 576 },
     };
-    const size_t kV2Small = 1;   // the fallback
+
+    // The model to use: Sharp if it's here, else ZipDepth HD.
+    const wchar_t* BestModelKey()
+    {
+        return GetFileAttributesW((g.dir + L"\\models\\zipdepth_sharp_1024x576.onnx").c_str()) != INVALID_FILE_ATTRIBUTES
+               ? L"zipdepthsharp" : L"zipdepthhd";
+    }
 
     const ModelInfo* FindModel(const std::wstring& key)
     {
@@ -856,15 +877,17 @@ namespace
         const char* sha256;
     };
     const ModelSource kSources[] = {
-        { L"v3", L"https://huggingface.co/Jens-Duttke/Depth-Anything-3-MONO-ONNX/resolve/main/da-v3-mono-large_fp16_opset21_optimized.onnx",
-          nullptr, 687732291ull, "" },
+        // ZipDepth HD (University of Bologna, MIT), exported from its published weights at 1024x576 and
+        // kept in StereoForge's own GitHub release "models-1" (also in the release zip).
+        { L"zipdepthhd", L"https://github.com/vinarize/StereoForge/releases/download/models-1/zipdepth_1024x576.onnx",
+          nullptr, 24788280ull, "73b25c0a8ddf3ebea53558fabb3c8b9cfef7e7a2c43aff09f085a321b4618a2d" },
         // Real-world depth's metric model (Depth Anything 3 Metric Large, 280 x 504).
         // Hugging Face shows its SHA-256 but not its exact size, so it's checked by hash.
         // Soft hair edges' matting model (MODNet, Apache-2.0, via Xenova's ONNX export).
-        { L"modnet", L"https://huggingface.co/Xenova/modnet/resolve/main/onnx/model.onnx",
+        { L"modnet", L"https://huggingface.co/Xenova/modnet/resolve/fa2fa546052fba4c08921230a26cc69a333fca12/onnx/model.onnx",
           nullptr, 25888640ull, "07c308cf0fc7e6e8b2065a12ed7fc07e1de8febb7dc7839d7b7f15dd66584df9" },
-        { L"da3metric", L"https://huggingface.co/TillBeemelmanns/Depth-Anything-V3-ONNX/resolve/main/DA3METRIC-LARGE.onnx",
-          nullptr, 0ull, "5bf4335961d5c2191e192e4fd1bcb7ece1427ac1a6fb2706553b7a9c89ef7691" },
+        { L"da3metric", L"https://huggingface.co/TillBeemelmanns/Depth-Anything-V3-ONNX/resolve/4a0af9f060c04111a9076a77f2e3ec8a1186798e/DA3METRIC-LARGE.onnx",
+          nullptr, 731352693ull, "5bf4335961d5c2191e192e4fd1bcb7ece1427ac1a6fb2706553b7a9c89ef7691" },
     };
     const ModelSource* SourceOf(const wchar_t* key)
     {
@@ -880,7 +903,7 @@ namespace
         {
             Notify(std::wstring(mi.label) + L" isn't downloaded. " +
                    (wcscmp(mi.key, L"zipdepthsharp") == 0 ? L"It's trained from your own collected frames (Tools > Collect training frames)." :
-                    wcsncmp(mi.key, L"zipdepth", 8) == 0 ? L"It comes in the release zip's models folder."
+                    wcsncmp(mi.key, L"zipdepth", 8) == 0 ? L"Tray menu > Tools > Download 3D models gets it."
                                                          : L"Run export_models.bat (needs Python) to make it."), true);
             return;
         }
@@ -901,6 +924,86 @@ namespace
             g.downloadKey = mi.key;
             Notify(std::wstring(L"Downloading ") + mi.label + L"... (the tray menu shows progress)");
         }
+    }
+
+    bool HaveAny3DModel()
+    {
+        for (const ModelInfo& m : kModels) if (FileExists(ModelPath(m))) return true;
+        return false;
+    }
+
+    // Where a downloadable model goes (the depth models by their file; the matting and metric models their own).
+    std::wstring MatteModelPath();
+    std::wstring MetricModelPath();
+    std::wstring SourcePath(const ModelSource& s)
+    {
+        if (!wcscmp(s.key, L"modnet")) return MatteModelPath();
+        if (!wcscmp(s.key, L"da3metric")) return MetricModelPath();
+        const ModelInfo* m = FindModel(s.key);
+        return m ? ModelPath(*m) : std::wstring();
+    }
+
+    // Tools > Download 3D models: the next model in the queue (or done).
+    void DownloadNextQueued()
+    {
+        while (!g.dlQueue.empty())
+        {
+            const std::wstring key = g.dlQueue.front();
+            g.dlQueue.erase(g.dlQueue.begin());
+            const ModelSource* src = SourceOf(key.c_str());
+            if (!src) continue;
+            const std::wstring path = SourcePath(*src);
+            if (path.empty() || FileExists(path)) continue;
+            std::vector<std::wstring> urls{ src->url1 };
+            if (src->url2) urls.push_back(src->url2);
+            if (g.download.Start(path, urls, src->size, src->sha256, g.hwnd, WM_DOWNLOAD_DONE))
+            {
+                g.downloadKey = key;
+                Log("3D models: downloading %s", Narrow(key).c_str());
+                return;
+            }
+        }
+        g.downloadKey.clear();
+        g.dlBundle = false;
+        Log("3D models: all downloaded");
+        Notify(L"Downloaded and checked. Turn them on in the TV menu or tray menu (Soft hair edges, Real-world depth).");
+        if (!g.cfg.mode2d) { StartDepth(); UpdateRealDepth(false); UpdateSoft(false); }
+        g.tv.Redraw();
+    }
+
+    // which: 0 the 3D essentials (ZipDepth HD, ZipDepth, soft hair edges' matting model, about 75 MB);
+    // 1 the big ones as well (Depth Anything 3 Large for the Quality preset, Depth Anything 3 Metric for
+    // real-world depth, about 1.4 GB more).
+    void OfferAll3DModels(int which)
+    {
+        if (g.download.Busy()) { Notify(L"A model is downloading (" + std::to_wstring(g.download.Percent()) + L"%). One download at a time."); return; }
+        std::vector<std::wstring> keys{ L"zipdepthhd", L"modnet" };
+        if (which == 1) keys.push_back(L"da3metric");
+        unsigned long long total = 0;
+        std::vector<std::wstring> missing;
+        for (const std::wstring& k : keys)
+        {
+            const ModelSource* s = SourceOf(k.c_str());
+            if (!s) continue;
+            const std::wstring p = SourcePath(*s);
+            if (!p.empty() && !FileExists(p)) { missing.push_back(k); total += s->size; }
+        }
+        if (missing.empty()) { Notify(which ? L"All the 3D extras are already here." : L"The soft hair edges model is already here."); return; }
+        wchar_t q[600];
+        swprintf_s(q, which
+            ? L"Download the 3D extras? About %llu MB, once:\n\n  - MODNet for soft hair edges, and Depth Anything 3 Metric for real-world depth\n"
+              L"    (both Apache 2.0, from Hugging Face)\n  - ZipDepth HD (MIT) too if it's missing, from StereoForge's GitHub release\n\n"
+              L"Each is checked (size and SHA-256) and only used if it matches. StereoForge keeps working meanwhile."
+            : L"Download the soft hair edges model? About %llu MB, once:\n\n  - MODNet (Apache 2.0), from Hugging Face\n"
+              L"  - ZipDepth HD (MIT) too if it's missing, from StereoForge's GitHub release\n\n"
+              L"Each is checked (size and SHA-256) and only used if it matches. StereoForge keeps working meanwhile.",
+            total / 1000000ull);
+        if (MessageBoxW(g.hwnd, q, L"StereoForge - 3D models", MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) != IDYES) return;
+        CreateDirectoryW((g.dir + L"\\models").c_str(), nullptr);
+        g.dlQueue = missing;
+        g.dlBundle = true;
+        Notify(L"Downloading the 3D models... (the tray menu's Tools shows progress)");
+        DownloadNextQueued();
     }
 
     // ---- Soft hair edges ----
@@ -1053,18 +1156,20 @@ namespace
         if (want == L"midas") want = L"v2";   // MiDaS was removed
         // Retired in v57q (slower than ZipDepth HD without better depth, or beaten
         // by Depth Anything 3 Large): settings that still name one move on.
-        if (want == L"v2large" || want == L"v2base")
-            want = FileExists(g.dir + L"\\models\\da3_mono_large_fp16.onnx") ? L"v3" : L"zipdepthhd";
-        else if (want == L"v3base" || want == L"v3small" || want == L"yolo26n" || want == L"yolo26s")
-            want = L"zipdepthhd";
+        // v59o: one model, ZipDepth HD (or your Sharp one). "auto" and every retired model
+        // (Depth Anything 3 Large and V2, plain ZipDepth, ...) mean the best one here.
+        if (want == L"auto" || (!FindModel(want) && want.find(L'.') == std::wstring::npos))
+            want = L"auto";
+        const std::wstring use = want == L"auto" ? std::wstring(BestModelKey()) : want;
         if (want != Lower(g.cfg.depthModel)) g.cfg.depthModel = want;
+        g.modelKey = use;
         std::wstring model;
         DepthNorm norm = DepthNorm::ImageNet;
         DepthOutput output = DepthOutput::Disparity;
         g.cfg.squareSize = 0;
 
         int warmW = 0, warmH = 0;
-        if (const ModelInfo* m = FindModel(want))
+        if (const ModelInfo* m = FindModel(use))
         {
             if (FileExists(ModelPath(*m)))
             {
@@ -1077,18 +1182,29 @@ namespace
                 g.cfg.squareSize = m->square < 0 ? g.cfg.v3Size : m->square;   // fixed-size models also correct this themselves
                 if (m->square < 0) g.modelLabel += L", " + std::to_wstring(g.cfg.v3Size);
             }
-            else if (want != L"v2")
+            else
             {
-                const bool zip = want.rfind(L"zipdepth", 0) == 0;
-                Notify(std::wstring(m->label) + L" isn't downloaded yet, so V2 Small is used.\n" +
-                       (zip ? L"It comes in the release zip's models folder." : L"Run get_files.bat to get it."));
+                // Not downloaded: the other one if it's here.
+                for (const wchar_t* k : { L"zipdepthsharp", L"zipdepthhd" })
+                    if (const ModelInfo* f = FindModel(k); f && FileExists(ModelPath(*f)))
+                    {
+                        warmW = f->fixedW; warmH = f->fixedH;
+                        model = ModelPath(*f); norm = f->norm; output = f->output;
+                        g.modelLabel = f->label;
+                        g.modelKey = f->key;
+                        g.cfg.squareSize = f->square;
+                        break;
+                    }
+                if (!model.empty())
+                    Notify(std::wstring(m->label) + L" isn't downloaded yet, so " + g.modelLabel + L" is used.\n"
+                           L"Tray menu > Depth model gets it.");
             }
         }
         else
         {
             model = g.cfg.depthModel;
             if (model.size() < 2 || model[1] != L':') model = g.dir + L"\\" + model;
-            if (!FileExists(model)) { Notify(L"Model not found:\n" + model + L"\nUsing V2 instead.", true); model.clear(); }
+            if (!FileExists(model)) { Notify(L"Model not found:\n" + model + L"\nUsing ZipDepth HD instead.", true); model.clear(); }
             else
             {
                 g.cfg.squareSize = g.cfg.depthSquare;
@@ -1097,23 +1213,34 @@ namespace
                 g.modelLabel = L"your own model";
             }
         }
-        if (model.empty())
-        {
-            const std::wstring v2h = ModelPath(kModels[kV2Small]);
-            model = FileExists(v2h) ? v2h : g.dir + L"\\models\\depth_anything_v2_small.onnx";
-            norm = DepthNorm::ImageNet;
-            output = DepthOutput::Disparity;
-            g.modelLabel = L"Depth Anything V2 Small";
-        }
+        if (model.empty() && !FindModel(use))
+            for (const wchar_t* k : { L"zipdepthsharp", L"zipdepthhd" })   // (your own model wasn't found)
+                if (const ModelInfo* f = FindModel(k); f && FileExists(ModelPath(*f)))
+                {
+                    warmW = f->fixedW; warmH = f->fixedH;
+                    model = ModelPath(*f); norm = f->norm; output = f->output;
+                    g.modelLabel = f->label; g.modelKey = f->key;
+                    break;
+                }
 
         g.depth.Stop();
         g.depth.SetTuning(g.cfg.depthCurve, g.cfg.temporal);
         g.depth.ResetHistory();
         g.warnedDepthFail = false;
         Log("Depth model: %s", Narrow(model).c_str());
+        if (!FileExists(model))
+        {
+            // No 3D model here at all (the 2D download leaves them out).
+            Log("Depth: no depth model downloaded");
+            Notify(L"3D needs a depth model, and none is downloaded yet: tray menu > Depth model > ZipDepth HD (25 MB). "
+                   L"Until then it's shown in 2D.", true);
+            g.cfg.mode2d = true;   // 2D until a model is downloaded (Ctrl+Alt+2 for 3D then)
+            g.depthUnloaded = true;
+            return false;
+        }
         if (!g.depth.Start(model, g.renderer.AdapterIndex(), norm, output))
         {
-            Notify(L"Depth model not found:\n" + model + L"\nRun get_files.bat to download it.", true);
+            Notify(L"The depth model didn't load:\n" + model + L"\nThe release zip has a fresh copy.", true);
             return false;
         }
         // Get the slow first run (DirectML compiling the network) done now, at
@@ -1336,7 +1463,7 @@ namespace
 
     void SwitchModel(const wchar_t* which)
     {
-        if (Lower(g.cfg.depthModel) == which) return;
+        if (g.modelKey == which && Lower(g.cfg.depthModel) == which) return;
         g.cfg.depthModel = which;
         SaveSettings();
         if (StartDepth()) Notify(L"Switching to " + g.modelLabel + L" (takes a few seconds)");
@@ -1385,7 +1512,6 @@ namespace
     void ApplyPreset(int preset)
     {
         const Config old = g.cfg;
-        auto have = [](const wchar_t* key) { const ModelInfo* m = FindModel(key); return m && FileExists(ModelPath(*m)); };
         const wchar_t* name = L"";
         if (preset == (int)kCleanerEye)
         {
@@ -1404,25 +1530,21 @@ namespace
         switch (preset)
         {
         case kQuality:
-            g.cfg.depthModel = have(L"v3") ? L"v3" : L"zipdepthhd";
+            g.cfg.depthModel = L"auto";   // (every preset: ZipDepth HD, or your Sharp one)
             g.cfg.v3Size = 518; g.cfg.depthMaxRate = 30; g.cfg.renderScale = 1.0f; g.cfg.steps = 48;
             name = L"Quality";
             break;
         case kBalanced:
-            // ZipDepth Sharp details (ZipDepth HD tuned for fine detail: strands, thin edges), cheap
-            // enough to run often; ZipDepth HD if it isn't downloaded.
-            g.cfg.depthModel = have(L"zipdepthsharp") ? L"zipdepthsharp" : have(L"zipdepthhd") ? L"zipdepthhd" : have(L"v3") ? L"v3" : L"v2";
+            g.cfg.depthModel = L"auto";
             g.cfg.v3Size = 364; g.cfg.depthMaxRate = 30; g.cfg.renderScale = 1.0f; g.cfg.steps = 32;   // depth up to 30 times a second
             name = L"Balanced";
             break;
         default:
-            // Plain ZipDepth (672x384): the smallest, fastest model that keeps sharp edges.
-            g.cfg.depthModel = have(L"zipdepth") ? L"zipdepth" : have(L"zipdepthhd") ? L"zipdepthhd" : L"v2";
+            g.cfg.depthModel = L"auto";
             g.cfg.depthMaxRate = 30; g.cfg.renderScale = 0.75f; g.cfg.steps = 24;
             name = L"Performance";
             break;
         }
-        if (!have(g.cfg.depthModel.c_str()) && g.cfg.depthModel != L"v2") g.cfg.depthModel = L"v2";
         g.cfg.mode = 0;   // the preset sets the depth rate: custom
         SaveSettings();
         SettingsChanged(old);
@@ -1911,18 +2033,17 @@ namespace
 
         pages.push_back({ L"\u6df1\u5ea6\u8a2d\u5b9a", L"DEPTH", {
             { L"Depth model", [] {
-                  const std::wstring k = Lower(g.cfg.depthModel);
-                  return std::wstring(k == L"v3" ? L"DA3 LARGE" : k == L"v2" ? L"V2 SMALL" : k == L"zipdepth" ? L"ZIPDEPTH"
-                                    : k == L"zipdepthhd" ? L"ZIPDEPTH HD" : k == L"zipdepthsharp" ? L"ZD HD SHARP" : L"OWN MODEL"); }, nullptr,
+                  const std::wstring k = g.modelKey;
+                  return std::wstring(k == L"zipdepthhd" ? L"ZIPDEPTH HD" : k == L"zipdepthsharp" ? L"ZD HD SHARP" : L"OWN MODEL"); }, nullptr,
               [=](int d) {
                   // The next downloaded model in the list, either way.
                   const int n = (int)(sizeof(kModels) / sizeof(kModels[0]));
                   int cur = 0;
-                  for (int i = 0; i < n; ++i) if (Lower(g.cfg.depthModel) == kModels[i].key) cur = i;
+                  for (int i = 0; i < n; ++i) if (g.modelKey == kModels[i].key) cur = i;
                   for (int s = 1; s <= n; ++s)
                   {
                       const int i = ((cur + d * s) % n + n) % n;
-                      if (FileExists(ModelPath(kModels[i])) || i == (int)kV2Small) { cmd(ID_MODEL_FIRST + (UINT)i); break; }
+                      if (FileExists(ModelPath(kModels[i])) ) { cmd(ID_MODEL_FIRST + (UINT)i); break; }
                   }
               } },
             { L"Depth updates", [] { return g.cfg.depthMaxRate == 0 ? std::wstring(L"EVERY FRAME") : std::to_wstring(g.cfg.depthMaxRate) + L" A SEC"; }, nullptr,
@@ -1999,7 +2120,31 @@ namespace
     // in 2D; the TV picture settings and filters still apply. Saved with this game's settings.
     void Toggle2D()
     {
+        if (g.cfg.mode2d && !g.has3D && g.cfg.output == L"direct")
+        {
+            Notify(L"No 3D monitor found (its 3D software, Leia's runtime, isn't installed), so StereoForge stays in 2D.", true);
+            return;
+        }
+        if (g.cfg.mode2d && !HaveAny3DModel())
+        {
+            Notify(L"3D needs a depth model: tray menu > Tools > Download 3D models.", true);
+            return;
+        }
         g.cfg.mode2d = !g.cfg.mode2d;
+        if (!g.cfg.mode2d && g.depthUnloaded)
+        {
+            g.depthUnloaded = false;
+            StartDepth();
+            UpdateRealDepth(false);
+            UpdateSoft(false);
+        }
+        if (g.active && !g.cfg.mode2d && !g.sr.Has3D())
+        {
+            // (Started in 2D without the Leia runtime connected: start again for the 3D weave.)
+            HWND t = g.target;
+            Stop3D(nullptr, true);
+            Start3D(t);
+        }
         SaveSettings();
         Tones(g.cfg.mode2d ? 1 : 2);   // one tone: 2D, two: 3D
         Log("%s mode", g.cfg.mode2d ? "2D" : "3D");
@@ -2998,11 +3143,12 @@ namespace
         // Depth: the model, how often, presets, flat boxes, the depth view.
         HMENU depthM = CreatePopupMenu();
         HMENU models = CreatePopupMenu();
-        const std::wstring cur = Lower(g.cfg.depthModel);
+        const std::wstring cur = g.modelKey;
         for (size_t i = 0; i < sizeof(kModels) / sizeof(kModels[0]); ++i)
         {
             const ModelInfo& mi = kModels[i];
-            const bool have = FileExists(ModelPath(mi)) || (i == kV2Small);
+            const bool have = FileExists(ModelPath(mi));
+            if (!have && !SourceOf(mi.key)) continue;   // (Sharp: only where you made it)
             const bool downloading = g.download.Busy() && g.downloadKey == mi.key;
             std::wstring text = mi.label;
             if (downloading) text += L"  (downloading " + std::to_wstring(g.download.Percent()) + L"%)";
@@ -3019,7 +3165,7 @@ namespace
         }
         AppendMenuW(depthM, MF_POPUP, (UINT_PTR)rates, L"Depth updates");
         HMENU presets = CreatePopupMenu();
-        AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kQuality, L"Quality (best depth, most GPU)");
+        AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kQuality, L"Quality (finest 3D, most GPU)");
         AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kBalanced, L"Balanced");
         AppendMenuW(presets, MF_STRING, ID_PRESET_FIRST + kPerformance, L"Performance (most frame rate for the game)");
         AppendMenuW(presets, MF_SEPARATOR, 0, nullptr);
@@ -3108,6 +3254,14 @@ namespace
 
         // Tools: test pattern, saving frames, files.
         HMENU toolsM = CreatePopupMenu();
+        {
+            // 3D models: not included (2D needs none), downloaded here when wanted.
+            std::wstring dl = L"Download 3D extra: soft hair edges (26 MB)...";
+            if (g.dlBundle && g.download.Busy()) dl += L"  (downloading " + std::to_wstring(g.download.Percent()) + L"%)";
+            AppendMenuW(toolsM, MF_STRING, ID_DL_3D, dl.c_str());
+            AppendMenuW(toolsM, MF_STRING, ID_DL_3D_ALL, L"Download every 3D extra (adds real-world depth, about 760 MB)...");
+            AppendMenuW(toolsM, MF_SEPARATOR, 0, nullptr);
+        }
         AppendMenuW(toolsM, MF_STRING | (g.testPattern ? MF_CHECKED : 0), ID_TEST, L"3D test pattern (no game needed)\tCtrl+Alt+T");
         AppendMenuW(toolsM, MF_STRING | (g.active ? 0 : MF_GRAYED), ID_SAVE_FRAME, L"Save this frame (3D picture + depth map)\tCtrl+Alt+P");
         AppendMenuW(toolsM, MF_STRING, ID_CAPTURES, L"Open the saved frames folder");
@@ -3156,6 +3310,8 @@ namespace
         case ID_STATS:       ToggleStats(); break;
         case ID_SAVE_FRAME:  SaveFrameNow(); break;
         case ID_COLLECT: ToggleCollect(); break;
+        case ID_DL_3D: OfferAll3DModels(0); break;
+        case ID_DL_3D_ALL: OfferAll3DModels(1); break;
         case ID_TRAINING_FOLDER:
         {
             const std::wstring dir = g.dir + L"\\training";
@@ -3271,7 +3427,7 @@ namespace
             if (id >= ID_MODEL_FIRST && id < ID_MODEL_FIRST + sizeof(kModels) / sizeof(kModels[0]))
             {
                 const ModelInfo& mi = kModels[id - ID_MODEL_FIRST];
-                if (FileExists(ModelPath(mi)) || id - ID_MODEL_FIRST == kV2Small) SwitchModel(mi.key);
+                if (FileExists(ModelPath(mi))) SwitchModel(mi.key);
                 else OfferDownload(mi);
             }
             else if (id >= ID_DOM_FIRST && id <= ID_DOM_FIRST + 2)
@@ -3599,6 +3755,19 @@ namespace
             TrSetupDone(wp != 0);
             return 0;
         case WM_DOWNLOAD_DONE:
+            if (g.dlBundle)
+            {
+                // Part of Tools > Download 3D models: on to the next.
+                if (!wp)
+                {
+                    Notify(L"Download failed: " + Widen(g.download.Error()) + L". Tools > Download 3D models carries on where it stopped.", true);
+                    g.dlQueue.clear();
+                    g.dlBundle = false;
+                    return 0;
+                }
+                DownloadNextQueued();
+                return 0;
+            }
             if (wp && g.downloadKey == L"modnet")
             {
                 Notify(L"The matting model downloaded and checked. Soft hair edges starts now.");
@@ -4394,7 +4563,7 @@ namespace
         g.dir = ExeDir();
         g.logPath = out + L"\\bench.log";
         LogInit(g.logPath);
-        Log("StereoForge v59m bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
+        Log("StereoForge v59o bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
         if (shaderDir.empty()) shaderDir = g.dir + L"\\shaders";
         g.shaderPath = shaderDir + L"\\stereo.hlsl";
         g.cfgPath = ini.empty() ? g.dir + L"\\StereoForge.ini" : ini;
@@ -4849,9 +5018,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v59m starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v59o starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
-    if (!g.base.Load(g.cfgPath)) Log("No settings file yet; using defaults");
+    const bool firstRun = !g.base.Load(g.cfgPath);
+    if (firstRun) Log("No settings file yet; using defaults");
     SecureKey(g.base);
     if (!g.base.Save(g.cfgPath)) Log("Couldn't write the settings file");   // written out with comments, so it is easy to edit
     StampSettings();
@@ -4907,11 +5077,29 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     g.renderer.SetCropEngine(&g.cropDepth);
     g.weaveTimer.Init(g.renderer.Device());
     g.renderer.SetMatteEngine(&g.matte);
-    if (StartDepth())
+    // A 3D monitor? (Leia's runtime comes with the Odyssey 3D Hub and other glasses-free 3D monitors' software.)
+    g.sr.SetRuntimeFolder(g.cfg.srPath);
+    g.has3D = g.sr.HasRuntime();
+    Log(g.has3D ? "3D monitor software found (Leia SR runtime)" : "No 3D monitor software (Leia SR runtime) found: 2D only");
+    if (firstRun && !g.has3D)
+    {
+        // First run on a PC with an ordinary monitor: 2D, with nothing 3D loaded.
+        g.cfg.mode2d = g.base.mode2d = true;
+        SaveSettings();
+    }
+    if (g.cfg.mode2d)
+    {
+        // 2D: no depth model loaded (it loads when 3D is switched on).
+        g.depthUnloaded = true;
+        Notify(firstRun ? (g.has3D ? L"StereoForge is ready, in 2D mode. Press Ctrl+Alt+3 on a game or video window. Ctrl+Alt+2 switches to 3D."
+                                   : L"StereoForge is ready in 2D (no 3D monitor found): press Ctrl+Alt+3 on a game or video window for picture settings, "
+                                     L"filters, translation (Ctrl+Alt+L) and karaoke. Ctrl+Alt+N opens the TV menu.")
+                        : L"2D mode: press Ctrl+Alt+3 on a game or video window.");
+    }
+    else if (StartDepth())
         Notify(L"Running on " + g.renderer.AdapterName() + L" with " + g.modelLabel +
                L".\nStart the game; 3D starts by itself, or press Ctrl+Alt+3 on the game.");
-    UpdateRealDepth(false);
-    UpdateSoft(false);
+    if (!g.cfg.mode2d) { UpdateRealDepth(false); UpdateSoft(false); }
     UpdateTooltip();
     if (g.cfg.showStats) g.stats.Show(inst, nullptr, [] { g.cfg.showStats = false; SaveSettings(); });
 

@@ -181,13 +181,13 @@ namespace
         const std::wstring dir = ExeDir();
         // DirectML first, so onnxruntime.dll binds to this copy rather than Windows' older one.
         if (!LoadLibraryExW((dir + L"\\DirectML.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH) && !g_cpuOnly)
-            throw std::runtime_error("DirectML.dll is missing beside StereoForge.exe (run get_files.bat)");
+            throw std::runtime_error("DirectML.dll is missing beside StereoForge.exe (unzip the StereoForge release zip again)");
         HMODULE ort = LoadLibraryExW((dir + L"\\onnxruntime.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         if (!ort)
         {
             const DWORD e = GetLastError();
             if (GetFileAttributesW((dir + L"\\onnxruntime.dll").c_str()) == INVALID_FILE_ATTRIBUTES)
-                throw std::runtime_error("onnxruntime.dll is missing beside StereoForge.exe (run get_files.bat)");
+                throw std::runtime_error("onnxruntime.dll is missing beside StereoForge.exe (unzip the StereoForge release zip again)");
             throw std::runtime_error("onnxruntime.dll is there but Windows wouldn't load it (error " + std::to_string(e) + ")");
         }
 
@@ -195,11 +195,11 @@ namespace
         auto appendDml = reinterpret_cast<AppendDmlFn>(
             reinterpret_cast<void*>(GetProcAddress(ort, "OrtSessionOptionsAppendExecutionProvider_DML")));
         if (!getBase || (!appendDml && !g_cpuOnly))
-            throw std::runtime_error("this onnxruntime.dll has no DirectML support (run get_files.bat again)");
+            throw std::runtime_error("this onnxruntime.dll has no DirectML support (unzip the StereoForge release zip again)");
 
         const OrtApi* api = nullptr;
         for (int v = ORT_API_VERSION; v >= 16 && !api; --v) api = getBase()->GetApi(v);
-        if (!api) throw std::runtime_error("onnxruntime.dll is too old (run get_files.bat again)");
+        if (!api) throw std::runtime_error("onnxruntime.dll is too old (unzip the StereoForge release zip again)");
         Ort::InitApi(api);
         Log("Depth: ONNX Runtime %s loaded", getBase()->GetVersionString());
         g_ort = ort;
