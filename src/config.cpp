@@ -242,6 +242,7 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"tr_learn") trLearn = ToBool(val);
     else if (key == L"tr_caption_place") { const std::wstring v = Lower(val); trCaption = v == L"bottom" ? 1 : v == L"top" ? 2 : 0; }
     else if (key == L"tr_pixel_fonts") trPixel = ToBool(val);
+    else if (key == L"tr_online_told") trOnlineTold = ToBool(val);
     else if (key == L"karaoke_mic_volume") karMicVolume = std::clamp(ToFloat(val, karMicVolume), 0.0f, 1.5f);
     else if (key == L"karaoke_echo") { const std::wstring v = Lower(val); karEcho = v == L"off" ? 0 : v == L"room" ? 1 : v == L"hall" ? 3 : 2; }
     else if (key == L"karaoke_song_language") karLang = Lower(val) == L"english" ? 1 : 0;
@@ -252,6 +253,8 @@ bool Config::Set(const std::wstring& key, const std::wstring& val)
     else if (key == L"tr_engine") { const std::wstring v = Lower(val); trEngine = v == L"microsoft" ? 3 : v == L"offline" ? 1 : 2; }
     else if (key == L"tr_key_microsoft") trKeyMicrosoft = val;
     else if (key == L"tr_microsoft_region") trMsRegion = Lower(val) == L"global" ? L"" : Lower(val);
+    else if (key == L"tr_region") { const auto r = ParseRects(val); trRegion = r.empty() ? L"" : RectText({ r[0] }); }
+    else if (key == L"tr_avoid") trAvoid = RectText(ParseRects(val));
     else if (key == L"tr_area") { const std::wstring v = Lower(val); trArea = v == L"bottom" || v == L"subtitles" ? 1 : 0; }
     else if (key == L"tr_key") trKeyPlain = val;   // a key pasted in: stored encrypted (as Microsoft's) at once
     else if (key == L"tr_key_deepl") {}
@@ -330,6 +333,8 @@ std::wstring Config::Get(const std::wstring& key) const
     if (key == L"flat_top")     return f(flatTop, L"%.3f");
     if (key == L"flat_bottom")  return f(flatBottom, L"%.3f");
     if (key == L"flat_rects")   return flatRects;
+    if (key == L"tr_region")    return trRegion;
+    if (key == L"tr_avoid")     return trAvoid;
     if (key == L"dominant_eye") return dominantEye == 1 ? L"left" : dominantEye == 2 ? L"right" : L"none";
     if (key == L"edge_fade")    return f(edgeFade, L"%.3f");
     if (key == L"dominance")    return f(dominance, L"%.2f");
@@ -376,7 +381,7 @@ const std::vector<std::wstring>& Config::ProfileKeys()
         L"keyboard_hook", L"game_depth_scale", L"game_depth_smoothing", L"gun_pop", L"gun_range",
         L"near_range", L"flat_top", L"flat_bottom", L"flat_rects", L"dominant_eye", L"edge_fade", L"hud_depth",
         L"ghost_reduction", L"sbs_layout", L"dominance", L"gap_fill", L"shift_sharpen", L"edge_grow", L"edge_smooth", L"motion_comp", L"real_depth", L"roundness", L"crop_pass", L"steady_edges", L"soft_edges", L"auto_convergence", L"analog_filter", L"analog_standard", L"analog_signal", L"analog_scanlines", L"analog_amount",
-        L"mode_2d", L"pic_mode", L"pic_brightness", L"pic_contrast", L"pic_colour", L"pic_tint", L"pic_sharpness", L"pic_temp", L"pic_gamma", L"pic_black", L"pic_nr", L"mode" };
+        L"mode_2d", L"pic_mode", L"pic_brightness", L"pic_contrast", L"pic_colour", L"pic_tint", L"pic_sharpness", L"pic_temp", L"pic_gamma", L"pic_black", L"pic_nr", L"tr_region", L"tr_avoid", L"mode" };
     return keys;
 }
 
@@ -457,10 +462,12 @@ void Config::Clamp()
     picTemp = std::clamp(picTemp, 0, 3); picGamma = std::clamp(picGamma, -3, 3); picBlack = std::clamp(picBlack, 0, 2); picNr = std::clamp(picNr, 0, 3);
 }
 
-std::vector<Config::Rect> Config::FlatRectList() const
+std::vector<Config::Rect> Config::FlatRectList() const { return ParseRects(flatRects); }
+
+std::vector<Config::Rect> Config::ParseRects(const std::wstring& text)
 {
     std::vector<Rect> out;
-    const std::wstring list = flatRects + L";";
+    const std::wstring list = text + L";";
     size_t pos = 0, end;
     while ((end = list.find(L';', pos)) != std::wstring::npos && out.size() < 8)
     {
@@ -552,16 +559,16 @@ bool Config::Save(const std::wstring& path) const
         "window_title = %s\n"
         "auto_start = %s\n"
         "\n"
-        "# Depth model: zipdepthsharp or zipdepthhd (ZipDepth HD: fast, sharp edges), zipdepth (smaller, faster),\n"
-        "# v3 (Depth Anything 3 Mono Large: the best depth, too slow for 60 fps), v2 (Depth Anything V2 Small),\n"
-        "# or the path of another .onnx depth model.\n"
+        "# Depth model: auto (ZipDepth HD, the one model in the release; or zipdepth_sharp_1024x576.onnx if you\n"
+        "# made one), zipdepthhd, or the path of your own .onnx depth model. Older names (v3, v2, zipdepth) are\n"
+        "# no longer included and mean auto.\n"
         "depth_model = %s\n"
-        "# V3 Large input size: 252, 364, 518, 728 or 1036. Bigger = finer depth but slower.\n"
+        "# Unused since v59o (it was the removed Depth Anything 3 model's input size); kept so old files load.\n"
         "v3_size = %d\n"
-        "# V2 and other models: input width (a multiple of 14; 518 is V2's own size).\n"
+        "# Your own model only: input width (a multiple of 14), square input size (0 = keep the picture's\n"
+        "# shape), input normalisation (imagenet, half or unit) and output (disparity = bigger is nearer, or\n"
+        "# depth = distance). ZipDepth HD ignores these.\n"
         "depth_width = %d\n"
-        "# Other models: square input size (0 = keep the picture's shape), input normalisation\n"
-        "# (imagenet, half or unit) and output (disparity = bigger is nearer, or depth = distance).\n"
         "depth_square = %d\n"
         "depth_norm = %s\n"
         "depth_output = %s\n"
@@ -743,7 +750,13 @@ bool Config::Save(const std::wstring& path) const
         "# tr_learn: learning mode, furigana over the kanji and romaji with each translation (Ctrl+Alt+J).\n"
         "# tr_caption_place: under (each translation just below its text), bottom or top (one bar).\n"
         "# tr_pixel_fonts: smooth retro pixel text a little before Windows' reader reads it.\n"
+        "# tr_region: read only this part of the picture, x,y,w,h as fractions (0.05,0.70,0.90,0.28 = a\n"
+        "# dialogue box at the bottom); set by Ctrl+Alt+R and kept per game; empty = the whole tr_area.\n"
+        "# tr_avoid: boxes the captions keep off (prompts, a crosshair), written like flat_rects; flat_rects'\n"
+        "# HUD boxes are kept clear too. Your own names and terms: models\\translate\\glossary.txt.\n"
         "tr_enabled = %s\n"
+        "tr_region = %s\n"
+        "tr_avoid = %s\n"
         "tr_area = %s\n"
         "tr_engine = %s\n"
         "tr_key_microsoft = %s\n"
@@ -752,6 +765,7 @@ bool Config::Save(const std::wstring& path) const
         "tr_learn = %s\n"
         "tr_caption_place = %s\n"
         "tr_pixel_fonts = %s\n"
+        "tr_online_told = %s\n"
         "# TV picture settings, like a TV's own picture menu (TV menu: PICTURE and ADVANCED pages), on the\n"
         "# finished picture, the same in both eyes. pic_mode: standard, vivid, cinema, game or custom (the\n"
         "# modes set the values below; changing one makes it custom). Brightness, contrast, colour, tint and\n"
@@ -785,7 +799,7 @@ bool Config::Save(const std::wstring& path) const
         tvPosition == 1 ? "centre" : tvPosition == 2 ? "right" : "left", tvGlass == 0 ? "light" : tvGlass == 2 ? "dark" : "medium", b(tvSounds),
         [&] { static const char* c[] = { "auto", "en", "ja", "es", "fr", "de", "it", "pt", "zh-hans", "zh-hant", "ko" }; return c[std::clamp(tvLanguage, 0, 10)]; }(),
         Narrow(SndModeName(sndMode)).c_str(), sndBass, sndTreble, sndVoice, sndWidth, b(sndLoudness),
-        b(trEnabled), trArea == 1 ? "bottom" : "screen", trEngine == 3 ? "microsoft" : trEngine == 1 ? "offline" : "google", Narrow(trKeyMicrosoft).c_str(), trMsRegion.empty() ? "global" : Narrow(trMsRegion).c_str(), trReader == 1 ? "windows" : "offline", b(trLearn), trCaption == 1 ? "bottom" : trCaption == 2 ? "top" : "under", b(trPixel),
+        b(trEnabled), Narrow(trRegion).c_str(), Narrow(trAvoid).c_str(), trArea == 1 ? "bottom" : "screen", trEngine == 3 ? "microsoft" : trEngine == 1 ? "offline" : "google", Narrow(trKeyMicrosoft).c_str(), trMsRegion.empty() ? "global" : Narrow(trMsRegion).c_str(), trReader == 1 ? "windows" : "offline", b(trLearn), trCaption == 1 ? "bottom" : trCaption == 2 ? "top" : "under", b(trPixel), b(trOnlineTold),
         b(mode2d), Narrow(PicModeName(picMode)).c_str(), picBrightness, picContrast, picColour, picTint, picSharpness,
         Narrow(PicTempName(picTemp)).c_str(), picGamma, picBlack, picNr,
         idleUnloadMinutes, gpuIndex);
@@ -811,7 +825,7 @@ bool Config::Save(const std::wstring& path) const
 
     if (!extraLines.empty())
     {
-        fprintf(f, "\n# Settings this version of StereoForge doesn't use (kept as they were).\n");
+        fprintf(f, "\n# Settings this version of StereoForge ignores (from an older or newer version). They do nothing;\n# they are only kept so that version still finds them. Delete any you don't need.\n");
         for (const std::wstring& l : extraLines) fprintf(f, "%s\n", Narrow(l).c_str());
     }
     fprintf(f,

@@ -87,6 +87,9 @@ namespace
         ID_ANA_AMT_FIRST = 1730,   // + strength 0..3 (25, 50, 75, 100%)
         ID_TV_SKIN_FIRST = 1740,   // + TV menu skin (up to 20)
         ID_PIC_MODE_FIRST = 1760,  // + TV picture mode 0..4
+        ID_TV_PAGE_FIRST = 1790,   // + 0 PICTURE, 1 ANALOGUE, 2 SOUND, 3 TRANSLATE, 4 KARAOKE (tray: TV menu > Open at)
+        ID_KARAOKE_TOGGLE = 1799,
+        ID_LOOK_FIRST = 1860,      // + picture look 0..4 (Clean, Anime, Film, Game sharp, Retro TV)
         ID_TV_LANG_FIRST = 1770,   // + TV menu language 0..10
         ID_TR_ENGINE_FIRST = 1790, // live translation: + 0 offline, 2 Google (free web)
         ID_TR_TARGET_FIRST = 1800, // + language 0..8
@@ -1631,6 +1634,47 @@ namespace
 
     // Tools menu or Ctrl+Alt+C: training frames on/off (two tones = on, one = off,
     // since notifications don't show over fullscreen games).
+    // Picture looks: the TV picture settings and the analogue filter set together in one go
+    // (tray: Picture extras > Picture look; TV menu: PICTURE page). Changing any value after makes it Custom.
+    const wchar_t* kLooks[5] = { L"CLEAN", L"ANIME", L"FILM", L"GAME SHARP", L"RETRO TV" };
+    int g_look = -1;   // the last look chosen (this session)
+    void ApplyLook(int k)
+    {
+        g_look = std::clamp(k, 0, 4);
+        const Config old = g.cfg;
+        Config& c = g.cfg;
+        c.analogFilter = false;
+        switch (k)
+        {
+        case 1:   // Anime: clean lines and bright flat colour
+            c.ApplyPicMode(4);
+            c.picBrightness = 0; c.picContrast = 5; c.picColour = 10; c.picTint = 0; c.picSharpness = 15;
+            c.picTemp = 1; c.picGamma = 0; c.picBlack = 1; c.picNr = 1;
+            break;
+        case 2:   // Film: the Cinema picture mode (softer, warm, deeper mid-tones)
+            c.ApplyPicMode(2);
+            break;
+        case 3:   // Game sharp: crisp edges, lifted shadows
+            c.ApplyPicMode(4);
+            c.picBrightness = 2; c.picContrast = 6; c.picColour = 5; c.picTint = 0; c.picSharpness = 25;
+            c.picTemp = 1; c.picGamma = -1; c.picBlack = 1; c.picNr = 0;
+            break;
+        case 4:   // Retro TV: a warm, soft CRT over composite video (no scanlines)
+            c.ApplyPicMode(4);
+            c.picBrightness = 0; c.picContrast = 0; c.picColour = -5; c.picTint = 0; c.picSharpness = -10;
+            c.picTemp = 2; c.picGamma = 0; c.picBlack = 0; c.picNr = 0;
+            c.analogFilter = true; c.analogStandard = 1; c.analogSignal = 3; c.analogScanlines = 0; c.analogAmount = 0.8f;
+            break;
+        default:  // Clean: as it comes
+            c.ApplyPicMode(0);
+            break;
+        }
+        SaveSettings();
+        SettingsChanged(old);
+        Notify(std::wstring(L"Picture look: ") + kLooks[std::clamp(k, 0, 4)] + (g.profile.empty() ? L"" : L" (for this game)"));
+        g.tv.Redraw();
+    }
+
     void ToggleTvMenu()
     {
         if (g.tv.Visible()) { g.tv.Hide(); return; }
@@ -1698,6 +1742,11 @@ namespace
                 [=](int d) { apply([=] { g.cfg.*field = std::clamp(g.cfg.*field + d * 2, -50, 50); g.cfg.picMode = 4; }); } };
         };
         pages.push_back({ L"\u753b\u8cea\u8abf\u6574", L"PICTURE", {
+            { L"Look", [] { return std::wstring(g_look < 0 ? L"-" : kLooks[g_look]); }, nullptr,
+              [=](int d) {
+                  // Left / Right: the previous or next look (picture settings and analogue filter together).
+                  cmd(ID_LOOK_FIRST + (UINT)((std::max(g_look, 0) + (d < 0 ? 4 : 1)) % 5));
+              } },
             { L"Picture mode", [] { return std::wstring(kPicModes[std::clamp(g.cfg.picMode, 0, 4)]); }, nullptr,
               [=](int d) { cmd(ID_PIC_MODE_FIRST + (UINT)((g.cfg.picMode + d + 5) % 5)); } },
             picInt(L"Brightness", &Config::picBrightness),
@@ -1734,8 +1783,13 @@ namespace
             g.base.sndMode = g.cfg.sndMode; g.base.sndBass = g.cfg.sndBass; g.base.sndTreble = g.cfg.sndTreble;
             g.base.sndVoice = g.cfg.sndVoice; g.base.sndWidth = g.cfg.sndWidth; g.base.sndLoudness = g.cfg.sndLoudness;
             SaveSettings();
-            Audio::ApplyEffects(g.cfg);
+            static bool told = false;   // (once a session; the menu shows NO APO beside the values)
+            if (!Audio::ApplyEffects(g.cfg) && Audio::ProcessorState() != 0 && !told && (told = true))
+                Notify(L"Equalizer APO not detected - bass, treble and the sound effects are inactive. "
+                       L"SOUND+ > Sound processor installs it (free).");
         };
+        // A sound effect's value, with a note when Equalizer APO isn't there to make it work.
+        auto apo = [](std::wstring v) { return Audio::ProcessorState() == 0 ? v : v + L"  NO APO"; };
         auto targetPid = [] { DWORD pid = 0; if (g.active && g.target) GetWindowThreadProcessId(g.target, &pid); return pid; };
         static const wchar_t* kSndModes[5] = { L"STANDARD", L"MUSIC", L"MOVIE", L"VOICE", L"CUSTOM" };
         static const wchar_t* kOffLowHigh[3] = { L"OFF", L"LOW", L"HIGH" };
@@ -1757,9 +1811,9 @@ namespace
                   [=](int d) { const DWORD pid = targetPid(); const float v = Audio::AppVolume(pid); if (v >= 0) Audio::SetAppVolume(pid, v + d * 0.02f); } },
                 { L"Sound mode", [] { return std::wstring(kSndModes[std::clamp(g.cfg.sndMode, 0, 4)]); }, nullptr,
                   [=](int d) { snd([d](Config& c) { c.ApplySndMode((c.sndMode + d + 5) % 5); }, false); } },
-                { L"Bass", [=] { return signedNum(g.cfg.sndBass); }, F([] { return (g.cfg.sndBass + 10) / 20.0f; }),
+                { L"Bass", [=] { return apo(signedNum(g.cfg.sndBass)); }, F([] { return (g.cfg.sndBass + 10) / 20.0f; }),
                   [=](int d) { snd([d](Config& c) { c.sndBass = std::clamp(c.sndBass + d, -10, 10); }, true); } },
-                { L"Treble", [=] { return signedNum(g.cfg.sndTreble); }, F([] { return (g.cfg.sndTreble + 10) / 20.0f; }),
+                { L"Treble", [=] { return apo(signedNum(g.cfg.sndTreble)); }, F([] { return (g.cfg.sndTreble + 10) / 20.0f; }),
                   [=](int d) { snd([d](Config& c) { c.sndTreble = std::clamp(c.sndTreble + d, -10, 10); }, true); } },
                 resetItem(L"sound", [=](const Config&) { Audio::SetBalance(0.0f); snd([](Config& c) { c.ApplySndMode(0); }, false); }),
             } };
@@ -1768,11 +1822,11 @@ namespace
         }
         {
             TvPage sound2{ L"\u97f3\u58f0\u8a73\u7d30", L"SOUND+", {
-                { L"Clear voice", [] { return std::wstring(kOffLowHigh[std::clamp(g.cfg.sndVoice, 0, 2)]); }, nullptr,
+                { L"Clear voice", [=] { return apo(kOffLowHigh[std::clamp(g.cfg.sndVoice, 0, 2)]); }, nullptr,
                   [=](int d) { snd([d](Config& c) { c.sndVoice = std::clamp(c.sndVoice + d, 0, 2); }, true); } },
-                { L"Surround width", [] { return std::wstring(kWidths[std::clamp(g.cfg.sndWidth, 0, 2)]); }, nullptr,
+                { L"Surround width", [=] { return apo(kWidths[std::clamp(g.cfg.sndWidth, 0, 2)]); }, nullptr,
                   [=](int d) { snd([d](Config& c) { c.sndWidth = std::clamp(c.sndWidth + d, 0, 2); }, true); } },
-                { L"Loudness", [=] { return onOff(g.cfg.sndLoudness); }, nullptr,
+                { L"Loudness", [=] { return apo(onOff(g.cfg.sndLoudness)); }, nullptr,
                   [=](int) { snd([](Config& c) { c.sndLoudness = !c.sndLoudness; }, true); } },
                 // Enter: not installed, the official download page (with the steps); installed, its Device Selector.
                 { L"Sound processor", [] {
@@ -2352,8 +2406,23 @@ namespace
             else if (st.find(L"READER") != std::wstring::npos && g.cfg.trReader == 1)
                 Notify(L"Windows' text recognition for that language isn't installed yet: in the TV menu's TRANSLATE page, "
                        L"press Enter on Status to install it (free, from Windows; it asks for permission).");
+            else if (g.cfg.trEngine != 1 && !g.base.trOnlineTold)
+            {
+                // Once: what leaves this PC. The screen is read here; only the text it finds is sent.
+                g.cfg.trOnlineTold = g.base.trOnlineTold = true;
+                SaveSettings();
+                MessageBoxW(g.hwnd, g.cfg.trEngine == 3
+                    ? L"Live translation reads the screen on this PC. The text it finds there (never the picture) is sent to "
+                      L"Microsoft Translator to be translated.\n\nFor nothing to leave this PC, choose Translator: OFFLINE on the "
+                      L"TV menu's TRANSLATE page (a one-time download)."
+                    : L"Live translation reads the screen on this PC. The text it finds there (never the picture) is sent to "
+                      L"Google Translate to be translated.\n\nFor nothing to leave this PC, choose Translator: OFFLINE on the "
+                      L"TV menu's TRANSLATE page (a one-time download).",
+                    L"StereoForge - live translation", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+            }
             else
-                Notify(L"Live translation on: Japanese \u2192 English with Google Translate, shown over the game (Ctrl+Alt+L to stop).");
+                Notify(std::wstring(L"Live translation on, with ") + (g.cfg.trEngine == 1 ? L"the offline translator" : g.cfg.trEngine == 3 ? L"Microsoft Translator" : L"Google Translate") +
+                       L", shown over the game (Ctrl+Alt+L to stop).");
         }
     }
 
@@ -2384,10 +2453,17 @@ namespace
             DestroyWindow(h);
             g_pick.wnd = nullptr;
             if (dx < 20 || dy < 12 || w < 1 || hh < 1) { Notify(L"That box was too small; nothing changed."); return 0; }
-            g.live.SetRegion(true, g_pick.a.x / w, g_pick.a.y / hh, g_pick.b.x / w, g_pick.b.y / hh);
+            {
+                // Kept (for this game, if it has its own settings): it's read only there from now on.
+                const float x0 = std::clamp(std::min(g_pick.a.x, g_pick.b.x) / w, 0.0f, 1.0f), x1 = std::clamp(std::max(g_pick.a.x, g_pick.b.x) / w, 0.0f, 1.0f);
+                const float y0 = std::clamp(std::min(g_pick.a.y, g_pick.b.y) / hh, 0.0f, 1.0f), y1 = std::clamp(std::max(g_pick.a.y, g_pick.b.y) / hh, 0.0f, 1.0f);
+                g.cfg.trRegion = Config::RectText({ Config::Rect{ x0, y0, x1 - x0, y1 - y0 } });
+                SaveSettings();
+            }
             if (!g.cfg.trEnabled) ToggleTranslate();
             Log("Translate area: %d,%d - %d,%d", (int)g_pick.a.x, (int)g_pick.a.y, (int)g_pick.b.x, (int)g_pick.b.y);
-            Notify(L"Translating just that area. Ctrl+Alt+R again goes back to the whole screen.");
+            Notify(std::wstring(L"Translating just that area") + (g.profile.empty() ? L"" : L" (kept for this game)") +
+                   L". Ctrl+Alt+R again goes back to the whole screen.");
             return 0;
         }
         case WM_RBUTTONDOWN:
@@ -2437,7 +2513,8 @@ namespace
     {
         if (g.live.HasRegion())
         {
-            g.live.SetRegion(false);
+            g.cfg.trRegion.clear();
+            SaveSettings();
             Notify(L"Translating the whole screen again.");
             return;
         }
@@ -2569,6 +2646,17 @@ namespace
     void KaraokeLyricsTick()
     {
         if (!g.karaoke || !g.karOnline) return;
+        // No lyrics for this song anywhere: say once where your own can go.
+        {
+            static std::wstring toldFor;
+            const std::wstring st = g.lyrics.Status(), song = g.lyrics.Song();
+            if (st == L"NOT FOUND" && !song.empty() && song != toldFor)
+            {
+                toldFor = song;
+                Notify(L"No timed lyrics found for " + song + L". Your own .lrc file can go in " + ExeDir() +
+                       L"\\lyrics, named \"Artist - Song.lrc\" (or with [ar:] and [ti:] lines inside).");
+            }
+        }
         std::wstring line, tr, ro, next;
         std::wstring text;
         if (g.lyrics.Now(g.karOffset, line, tr, ro, next))
@@ -3017,6 +3105,14 @@ namespace
             // TV menu: open / close, and its skin.
             HMENU tvM = CreatePopupMenu();
             AppendMenuW(tvM, MF_STRING | (g.tv.Visible() ? MF_CHECKED : 0), ID_TV, L"Show TV menu (arrow keys)\tCtrl+Alt+N");
+            {
+                // Straight to a page of it.
+                HMENU atM = CreatePopupMenu();
+                const wchar_t* names[] = { L"Picture", L"Analogue filter", L"Sound", L"Translation", L"Karaoke" };
+                for (UINT k = 0; k < 5; ++k) AppendMenuW(atM, MF_STRING, ID_TV_PAGE_FIRST + k, names[k]);
+                AppendMenuW(tvM, MF_POPUP, (UINT_PTR)atM, L"Open at");
+            }
+            AppendMenuW(tvM, MF_STRING | (g.karaoke ? MF_CHECKED : 0), ID_KARAOKE_TOGGLE, L"Karaoke");
             AppendMenuW(tvM, MF_SEPARATOR, 0, nullptr);
             HMENU skM = CreatePopupMenu();
             for (int k = 0; k < TvSkinCount(); ++k)
@@ -3106,6 +3202,10 @@ namespace
                 AppendMenuW(pmM, MF_STRING | (g.cfg.picMode == k ? MF_CHECKED : 0) | (k == 4 && g.cfg.picMode != 4 ? MF_GRAYED : 0),
                             ID_PIC_MODE_FIRST + (UINT)k, modes[k]);
             AppendMenuW(xM, MF_POPUP, (UINT_PTR)pmM, L"TV picture mode");
+            HMENU lkM = CreatePopupMenu();
+            const wchar_t* looks[5] = { L"Clean (as it comes, filter off)", L"Anime", L"Film", L"Game sharp", L"Retro TV (analogue filter, no scanlines)" };
+            for (UINT k = 0; k < 5; ++k) AppendMenuW(lkM, MF_STRING, ID_LOOK_FIRST + k, looks[k]);
+            AppendMenuW(xM, MF_POPUP, (UINT_PTR)lkM, L"Picture look (picture + filter in one)");
         }
         {
             // Analogue filter: standard, then how the colour travels, scanlines and strength.
@@ -3305,6 +3405,17 @@ namespace
         case ID_DONATE:      ShellExecuteW(nullptr, L"open", L"https://paypal.me/vinarize", nullptr, nullptr, SW_SHOWNORMAL); break;
         case ID_SLIDERS:     ShowSliders(); break;
         case ID_TV:          ToggleTvMenu(); break;
+        case ID_KARAOKE_TOGGLE: ToggleKaraoke(); break;
+        case ID_LOOK_FIRST: case ID_LOOK_FIRST + 1: case ID_LOOK_FIRST + 2: case ID_LOOK_FIRST + 3: case ID_LOOK_FIRST + 4:
+            ApplyLook((int)(id - ID_LOOK_FIRST)); break;
+        case ID_TV_PAGE_FIRST: case ID_TV_PAGE_FIRST + 1: case ID_TV_PAGE_FIRST + 2: case ID_TV_PAGE_FIRST + 3: case ID_TV_PAGE_FIRST + 4:
+        {
+            static const wchar_t* en[] = { L"PICTURE", L"ANALOGUE", L"SOUND", L"TRANSLATE", L"KARAOKE" };
+            if (g.tv.Visible()) g.tv.Hide();
+            g.tv.StartAt(en[id - ID_TV_PAGE_FIRST]);
+            ToggleTvMenu();
+            break;
+        }
         case ID_2D:          Toggle2D(); break;
         case ID_TRANSLATE:   ToggleTranslate(); break;
         case ID_STATS:       ToggleStats(); break;
@@ -4279,7 +4390,21 @@ namespace
             return;
         }
         if (g.cfg.collectFrames && !g.sbs) CollectTrainingFrame();
-        if (g.cfg.trEnabled) g.live.Tick(g.renderer, g.cfg, g.target, g.caption);
+        if (g.cfg.trEnabled)
+        {
+            // This game's read area (tr_region) and name (for its glossary terms), when they change.
+            static std::wstring region = L"-";
+            static HWND gameWnd = nullptr;
+            if (g.cfg.trRegion != region)
+            {
+                region = g.cfg.trRegion;
+                const auto r = Config::ParseRects(region);
+                if (r.empty()) g.live.SetRegion(false);
+                else g.live.SetRegion(true, r[0].x, r[0].y, r[0].x + r[0].w, r[0].y + r[0].h);
+            }
+            if (g.target != gameWnd) { gameWnd = g.target; g.live.SetGame(gameWnd ? ExeName(gameWnd) : L""); }
+            g.live.Tick(g.renderer, g.cfg, g.target, g.caption);
+        }
         if (g.direct)
         {
             g.directFrame = true;   // a new picture: shown at the next screen refresh
@@ -4563,7 +4688,7 @@ namespace
         g.dir = ExeDir();
         g.logPath = out + L"\\bench.log";
         LogInit(g.logPath);
-        Log("StereoForge v59o bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
+        Log("StereoForge v59p bench: %s -> %s", Narrow(in).c_str(), Narrow(out).c_str());
         if (shaderDir.empty()) shaderDir = g.dir + L"\\shaders";
         g.shaderPath = shaderDir + L"\\stereo.hlsl";
         g.cfgPath = ini.empty() ? g.dir + L"\\StereoForge.ini" : ini;
@@ -5018,7 +5143,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         if (HMODULE dh = LoadLibraryW((std::wstring(sys) + L"\\dbghelp.dll").c_str()))
             g_miniDump = reinterpret_cast<MiniDumpWriteDumpFn>(GetProcAddress(dh, "MiniDumpWriteDump"));
     }
-    Log("StereoForge v59o starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
+    Log("StereoForge v59p starting in %s (main thread %lu)", Narrow(g.dir).c_str(), GetCurrentThreadId());
 
     const bool firstRun = !g.base.Load(g.cfgPath);
     if (firstRun) Log("No settings file yet; using defaults");

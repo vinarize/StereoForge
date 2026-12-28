@@ -14,3 +14,12 @@ build/
 
 # AI gap fill weights trained on personal frames: not published
 models/gapnet.bin
+
+# Personal data: never commit or upload
+training/
+bench/
+captures/
+models/zipdepth_sharp_*.onnx
+models/translate/
+karaoke_songs.txt
+lyrics/*.lrc

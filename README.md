@@ -26,12 +26,25 @@ game window --> StereoForge (AI depth + 3D views + eye-tracked weave, all on the
   **3D output > Stereo Loom** in the tray menu (or `output = stereoloom` in the settings) and the
   3D goes to Stereo Loom through the Katanga shared texture instead.
 
-## Ordinary (2D) monitors
+## 2D mode (ordinary monitors)
 
 StereoForge works on any monitor. With no glasses-free 3D monitor (no Leia 3D runtime installed),
-it starts in **2D mode** and loads nothing 3D: press **Ctrl+Alt+3** on a game or video window for the
-TV menu's picture settings and filters, live translation of Japanese and Korean games (Ctrl+Alt+L)
-and karaoke. Nothing needs downloading first.
+it starts in **2D mode** and loads nothing 3D. Press **Ctrl+Alt+3** on a game or video window, and
+**Ctrl+Alt+N** for the TV menu (the tray menu's **TV menu > Open at** goes straight to a page).
+Nothing needs downloading first. On a 3D monitor, **Ctrl+Alt+2** switches between 2D and 3D.
+
+| What | Where | Needs |
+|---|---|---|
+| Picture: brightness, contrast, colour, tint, sharpness, colour temperature, gamma, black level, noise reduction, picture modes | TV menu PICTURE and ADVANCED pages; `pic_*` settings | nothing |
+| Picture looks: Clean, Anime, Film, Game sharp, Retro TV (picture + analogue filter in one) | TV menu PICTURE > Look; tray Picture extras > Picture look | nothing |
+| Analogue filter: NTSC, PAL or SECAM, colour signal (RGB to VHS), scanlines, strength | Ctrl+Alt+F; TV menu ANALOGUE page; `analog_*` settings | nothing |
+| Volume, mute, balance, the game's own volume | TV menu SOUND page | nothing |
+| Bass, treble, clear voice, surround width, loudness | TV menu SOUND and SOUND+ pages; `snd_*` settings | Equalizer APO (free); SOUND+ > Sound processor installs it. Without it the values show NO APO and do nothing |
+| Live translation of Japanese and Korean games | Ctrl+Alt+L, Ctrl+Alt+J, Ctrl+Alt+K, Ctrl+Alt+R; TV menu TRANSLATE page; `tr_*` settings (see *Live translation*) | the screen reader (31 MB, downloaded the first time); Google (no key), the offline translator (340 MB) or your Microsoft key |
+| Karaoke: mic with echo, timed lyrics, music volume | TV menu KARAOKE page; tray TV menu > Karaoke; `karaoke_*` settings (see *Karaoke*) | lrclib.net for online lyrics, or your own `.lrc` files in `lyrics\` |
+
+The picture settings and filters are set once and stay put; they don't react to the picture, so
+they can't pump on scene cuts.
 
 ## 1. One-time setup (no compiler needed)
 
@@ -159,6 +172,10 @@ collect_every = 3.0       ; seconds between frames (0.5 to 60)
 | Ctrl+Alt+G | Fill gaps behind objects on/off (two tones = on, one = off) |
 | Ctrl+Alt+F | Analogue filter on/off with its last settings (Picture extras > Analogue filter: NTSC, PAL or SECAM, the colour signal, scanlines, strength). The same in both eyes (two tones = on) |
 | Ctrl+Alt+N | TV menu on/off: a retro Japanese TV-style on-screen menu, worked like a TV remote (no numpad needed): Up/Down choose, Left/Right change, PgUp/PgDn or Tab page, Enter switch, Esc or Backspace close. See-through and always on top; while it's open it takes only those keys (never with Ctrl or Alt held) |
+| Ctrl+Alt+L | Live translation on/off (see *Live translation* below) |
+| Ctrl+Alt+J | Learning mode on/off: furigana and romaji (Japanese) or romaja (Korean) with each translation |
+| Ctrl+Alt+K | Word breakdown: the words on screen one by one, with readings and meanings, as TV menu pages |
+| Ctrl+Alt+R | Translate just one area: drag a box round it (Esc or right-click cancels; again for the whole screen) |
 | Ctrl+Alt+2 | 2D mode on/off: no 3D and no depth model, the lens in 2D (built-in output) for full sharpness; the TV picture settings and analogue filter still apply (one tone = 2D, two = 3D) |
 | Ctrl+Alt+C | Collect training frames on/off (two tones = on, one = off) |
 | Ctrl+Alt+V | Show only the shifted eye, flat, for tuning (two tones = on, one = off) |
@@ -194,11 +211,10 @@ They're kept at the end of the settings file as `[game: program.exe]` sections, 
 
 ## Presets and the stats window
 
-- Tray menu > **Quality / speed preset**: Quality, Balanced or Performance set the model, depth
-  size, depth update rate, eye resolution and search steps in one go (for this game only, if it
-  has its own settings). Quality uses Depth Anything 3 (best shape, most GPU), Balanced uses
-  ZipDepth HD (the default model) with the depth updated every frame, and Performance uses plain
-  ZipDepth, the fastest, at up to 30 depth updates a second.
+- Tray menu > **Quality / speed preset**: Quality, Balanced or Performance set the eye resolution
+  and search steps in one go (for this game only, if it has its own settings). All three use the same
+  depth model, ZipDepth HD, at up to 30 depth updates a second: Quality searches most finely, Balanced
+  is the default, and Performance draws the eyes at 75% resolution for the most speed.
 - **Ctrl+Alt+I** opens a small stats window: frame rate, depth updates and model time, StereoForge's
   time per frame, the weave rate, and what's in use. With a second monitor it opens there, because
   flat text on the Odyssey's 3D lens is hard to read.
@@ -331,7 +347,7 @@ It won't for games with anti-cheat.
   picture the same way. A crop that doesn't agree with the main depth is skipped. It costs a second run
   of the depth model: `crop_every = 2` (default) runs it on every second depth map, half again the depth
   model's graphics time; 1 runs it on every one, double. With ZipDepth HD that's about 2.5 or 5 ms of GPU
-  time per depth map; with the big Depth Anything 3 models it's best left off for games.
+  time per depth map.
 - **Gap filling** (tray menu > Fill gaps behind objects, `gap_fill`, off by default): the gaps that open up
   behind objects are filled from the background's own texture instead of stretching the object's edge
   across them. It can help on big gaps over plain, even backgrounds, but where the depth model's edges are
@@ -343,6 +359,8 @@ It won't for games with anti-cheat.
   eye: no halos where nothing was blurred, and both eyes equally crisp. (Tested against an ideal resample:
   about half the error of a fixed sharpen, and a fifth of the halos.)
   It skips the filled-in gaps behind objects, so their edges never get dark outlines.
+  It sharpens brightness only (`sharpen_luma = true`), so it never adds colour fringes at edges; set
+  it to `false` to sharpen each colour channel.
 - **Steadier edges** (tray menu, `steady_edges`, on by default; AI depth only): the depth model's edges
   wobble a little from frame to frame even when nothing moves, and the shifted eye shows that as
   shimmering outlines. Each pixel is compared with where it was last frame, following the picture's
@@ -355,8 +373,7 @@ It won't for games with anti-cheat.
 - **Edge grow** (`edge_grow`, 1.4 by default, 0 to 4): AI depth's edges sit a few pixels inside the picture's,
   so an object's outermost pixels would be left behind as a thin copy of its outline beside the gap.
   Growing near edges sideways makes the outline move with the object. It's measured in the depth model's
-  own pixels, so it grows more for coarse models (Depth Anything 3 at 518: about 5 screen pixels) than for
-  fine ones (ZipDepth HD: about 3). Raise it if you still see outlines, lower it if a sliver of background
+  own pixels (with ZipDepth HD, about 3 screen pixels). Raise it if you still see outlines, lower it if a sliver of background
   seems stuck to things.
 - **Edge refinement**: each shifted pixel's position is found to well under a pixel on object outlines
   (the search halves the gap 4 times, then finishes with 2 false-position steps; 2+2 on a dominant eye),
@@ -388,6 +405,76 @@ It won't for games with anti-cheat.
 - Games with anti-cheat (Easy Anti-Cheat, BattlEye, EA Javelin, Vanguard, FACEIT) are spotted, and the
   keyboard hook is left off while they're on.
 
+## Live translation (Japanese and Korean games)
+
+Made for games that only came out in Japanese (or Korean), played in an emulator or on the PC:
+the text on screen is read on this PC and its English appears under it, kept in place as you
+move through menus. Turn it on with **Ctrl+Alt+L**; the TV menu's **TRANSLATE** page has the rest.
+
+- **Reading the screen.** PaddleOCR runs on the CPU (downloaded once from the TRANSLATE page's
+  **Status**, about 31 MB). **Reader upgrade** adds PP-OCRv6 (better on game menus) and the Korean
+  reader; with it, a Korean screen is read as Korean by itself, and a Japanese one as Japanese.
+  New text is read twice before it's translated (so a misread or a flicker isn't sent anywhere),
+  and pressing a controller button reads the screen half a second later.
+- **Reading efficiently.** The screen is read only when the picture has changed (a small thumbnail
+  is compared each frame) and at most about twice a second, and text already translated is never
+  sent again: translations are kept in `models\translate\translations.txt`.
+- **Just the text box** (per game). **Ctrl+Alt+R** and drag a box round a game's dialogue box: only
+  that part is read from then on, and it's kept for that game (`tr_region`) if it has its own settings.
+- **Names that stay the same.** `models\translate\glossary.txt` is yours to edit: one name or term per
+  line, the game's text, a Tab, then the English (`ジーク<Tab>Siegfried`). Lines under a `[program.exe]`
+  line are for that game only. Text that is exactly a term uses it without asking a translator; terms
+  inside longer text are put in in English first. (Text translated before you added a term keeps its old
+  translation until you delete its line in `translations.txt`.)
+- **Captions keep clear** of the game's HUD boxes (`flat_rects`) and of any boxes in `tr_avoid` (same
+  format: prompts, a crosshair).
+- **Translating.** **Translator**: GOOGLE (Google Translate's free web translator: no key, but
+  unofficial and limited at times; StereoForge waits and tries again when it says "too many
+  requests"), OFFLINE (Opus-MT on this PC, Japanese or Korean to English: no limits, nothing sent,
+  simpler English; about 340 MB from **Offline translator**), or MICROSOFT (Microsoft Translator
+  with your own key from Azure's free tier, 2 million characters a month; **Microsoft key** stores
+  the key from the clipboard, encrypted for your Windows account). On Google, the offline
+  translator steps in while Google is limiting requests. Translations are kept in
+  `models\translate\translations.txt`, so text seen before needs no request.
+- **Learning Japanese (or Korean).** Learning mode (Ctrl+Alt+J) puts furigana over the game's
+  kanji and romaji with each translation (MeCab with IPADIC, and JMdict for meanings), or romaja
+  under Korean. Word breakdown (Ctrl+Alt+K) lists the words on screen with readings and meanings.
+
+Only the text being translated is sent to Google or Microsoft, never the picture (and nothing at all
+with OFFLINE); StereoForge says so once, the first time translation starts with an online translator.
+
+**Limits:** reading takes about 0.2 to 1 second per screen on the CPU, so captions follow a moment
+behind. Translations are into English only (English songs can go into Japanese in karaoke). Vertical
+text and the game's own furigana aren't read; stylised and pixel fonts often are (`tr_pixel_fonts`), but
+not always.
+
+## Karaoke (TV menu, KARAOKE page)
+
+For sing-along videos in a browser (YouTube and the like):
+
+- **Mic** through your speakers or headphones, with **Mic volume** and **Echo** (off, room,
+  karaoke, hall), and **Music volume** for the browser's own sound.
+- **Lyrics from: ON SCREEN** reads a lyric video's own lyrics (or YouTube's captions) like live
+  translation does. **ONLINE + FILES** shows timed lyrics for the song Windows' media controls say is
+  playing: your own `.lrc` files in the `lyrics` folder first, then LRCLIB (lrclib.net, free and
+  community-made; only the song's name and artist are sent). **Lyrics version** switches between
+  everyone's timings for the song, and **Lyrics timing** moves them earlier or later.
+- **Song language** (Japanese or English), **Translation** and **Readings** (furigana and romaji, or
+  romaja for Korean lines).
+- **Remember songs**: the mic, echo, music volume and lyrics timing are kept for each song
+  (`karaoke_songs.txt`; its columns are described in `lyrics\README.txt`).
+- Song names are tidied before they're looked up: "Official Video", "M/V", "Lyrics", "feat. ...",
+  bracketed tags and the browser's own words are dropped, and LRCLIB's results and your own files are
+  ranked by how close their name, artist and length are. When nothing is found, StereoForge says where
+  your own `.lrc` file can go.
+
+**Limits:** the song is found from Windows' media controls and the window title, so a video titled
+unusually (a cover, a medley) may find the wrong song or none: **Lyrics version** and your own `.lrc`
+files are the way round it.
+
+StereoForge never includes lyrics: they come from the video itself, your own files, or LRCLIB at the
+time the song plays.
+
 ## Settings
 
 Tray menu > **Open settings file**. StereoForge notices when you save the file and uses it at
@@ -395,8 +482,10 @@ once (tray menu > **Reload settings** does the same by hand). Settings it doesn'
 
 - `strength`: overall depth. 0.008 means each eye shifts up to 0.8% of the width.
 - `convergence`: where the screen sits in the scene. Lower values pop more out of the screen.
-- `depth_width`: depth model input width. 518 is the model's own size. Try 392 for speed
-  or 700 for finer depth (it must be a multiple of 14).
+- `depth_model`: `auto` (ZipDepth HD, the only model in the release) or the path of your own .onnx
+  model. Depth Anything 3 and V2 and plain ZipDepth were removed in v59o; settings that still name
+  them use ZipDepth HD. `depth_width`, `depth_square`, `depth_norm` and `depth_output` apply only to
+  your own model; `v3_size` is unused.
 - `temporal`: higher is steadier, lower follows fast motion better. AI depth smoothing is
   motion- and colour-aware: where the depth or the picture itself changes, the new depth goes straight
   through, so moving things don't trail.
@@ -431,7 +520,7 @@ once (tray menu > **Reload settings** does the same by hand). Settings it doesn'
   StereoForge's tooltip says "3D on".
 - **Depth looks inside-out:** press Ctrl+Alt+S.
 - **Eye strain:** lower the depth (Ctrl+Alt+Down) or raise `convergence` with Ctrl+Alt+Left.
-- **Low frame rate:** choose the **Performance** preset, or set `render_scale = 0.75` or `depth_width = 392`.
+- **Low frame rate:** choose the **Performance** preset, or set `render_scale = 0.75` or `depth_max_rate = 15`.
 - **The graphics driver reset** (a game crashed the driver, a driver update): StereoForge starts its
   graphics again and turns the 3D back on by itself.
 - **Wrong graphics card:** set `gpu_index` to the number the log shows for your card.
@@ -454,6 +543,9 @@ The source is in `src\` and `shaders\` (the shaders are compiled when StereoForg
 `shaders\stereo.hlsl` must stay next to the exe). With Visual Studio (Desktop development with C++),
 run `build.bat`, or use `CMakeLists.txt`. The release exe is built with MinGW-w64 using `build_mingw.sh`.
 The ReShade add-ons' source and build script are in `reshade\`.
+A self-built exe also needs ONNX Runtime, DirectML and ZipDepth HD beside it: `get_files.bat` downloads
+them (checked by size and SHA-256, and Microsoft's signature on the DLLs). It's for building from source
+only; the release zip already has these files.
 
 ## Supporting StereoForge
 
@@ -467,8 +559,20 @@ StereoForge is under the MIT licence (see `LICENSE`).
 ## Credits
 
 - ZipDepth HD (University of Bologna, ECCV 2026; in the release zip): MIT.
-- Downloaded when asked for: Depth Anything 3 Metric Large and MODNet (Apache 2.0); PaddleOCR's
-  readers and Opus-MT (Apache 2.0).
+- Downloaded when asked for: Depth Anything 3 Metric Large (real-world depth) and MODNet (soft hair
+  edges): Apache 2.0.
+
+Live translation and karaoke (downloaded by StereoForge itself when you ask, each file checked by
+SHA-256; none included):
+
+  its own permissive licence. JMdict (EDRDG): CC BY-SA 4.0.
+- Google Translate (unofficial free web translator), Microsoft Translator (your own key) and LRCLIB
+  (lrclib.net): online services under their own terms.
+
+Also: ONNX Runtime and DirectML (MIT); Leia SR runtime (installed by the Odyssey 3D Hub, not
+included); ReShade (BSD 3-clause) for the add-on; Stereo Loom (MIT) by effcol and contributors,
+for the optional Stereo Loom output.
+
 
 Also: ONNX Runtime and DirectML (MIT); Leia SR runtime (installed by the Odyssey 3D Hub, not
 included); ReShade (BSD 3-clause) for the add-on; Stereo Loom (MIT) by effcol and contributors,

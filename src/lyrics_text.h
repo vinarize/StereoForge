@@ -117,7 +117,29 @@ namespace LyricsText
     // The song's name and artist from what the player reports. YouTube in a browser gives the
     // video's title and the channel's name: 'Artist - Song (Official Video)', 'ARTIST "SONG" MV',
     // 'Song' from the channel 'Artist - Topic' or 'ArtistVEVO'.
+    // " feat. Someone", " ft. Someone", " featuring Someone", "(feat. ...)" already gone with the brackets:
+    // the guest isn't part of the song's name, and LRCLIB rarely lists them.
+    inline std::wstring DropFeat(std::wstring s)
+    {
+        const std::wstring lo = Lower(s);
+        size_t cut = std::wstring::npos;
+        for (const wchar_t* w : { L" feat. ", L" feat ", L" ft. ", L" ft ", L" featuring " })
+        {
+            const size_t p = lo.find(w);
+            if (p != std::wstring::npos && p > 0 && p < cut) cut = p;
+        }
+        return cut == std::wstring::npos ? s : Trim(s.substr(0, cut));
+    }
+
+    inline void CleanSongBase(const std::wstring& title, const std::wstring& artist, std::wstring& track, std::wstring& who);
     inline void CleanSong(const std::wstring& title, const std::wstring& artist, std::wstring& track, std::wstring& who)
+    {
+        CleanSongBase(title, artist, track, who);
+        track = DropFeat(track);
+        who = DropFeat(who);
+    }
+
+    inline void CleanSongBase(const std::wstring& title, const std::wstring& artist, std::wstring& track, std::wstring& who)
     {
         std::wstring t = title, a = artist;
         for (const wchar_t* tail : { L" - Topic", L"VEVO", L" Official" })
@@ -127,9 +149,10 @@ namespace LyricsText
         }
         a = Trim(a);
         // A song name in quotes: ARTIST "SONG" or ARTIST 'SONG' (K-pop and J-pop channels do this).
-        for (const wchar_t* q : { L"\"", L"\u201c", L"\u2018", L"'" })
+        for (const wchar_t* q : { L"\"", L"\u201c", L"\u2018", L"'", L"\u300c", L"\u300e" })   // (also 「曲名」 and 『曲名』)
         {
-            const wchar_t qc = q[0], qe = qc == L'\u201c' ? L'\u201d' : qc == L'\u2018' ? L'\u2019' : qc;
+            const wchar_t qc = q[0], qe = qc == L'\u201c' ? L'\u201d' : qc == L'\u2018' ? L'\u2019' : qc == L'\u300c' ? L'\u300d'
+                                       : qc == L'\u300e' ? L'\u300f' : qc;
             const size_t p = t.find(qc);
             const size_t e = p == std::wstring::npos ? p : t.find(qe, p + 1);
             if (e != std::wstring::npos && e > p + 1)

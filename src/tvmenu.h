@@ -113,6 +113,8 @@ public:
     bool Grab(std::vector<unsigned char>& px, RECT& r, float& alpha) const;
     void SetEmbedded(bool on);      // as TvCaption::SetEmbedded
     unsigned Seq() const { return m_seq; }
+    // The next Show opens on the page with this English title (tray menu: TV menu > Open at).
+    void StartAt(const std::wstring& en) { m_startAt = en; }
 
 private:
     static LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
@@ -129,6 +131,7 @@ private:
     HHOOK m_hook = nullptr;
     std::vector<TvPage> m_pages;
     int m_page = 0, m_row = 0;
+    std::wstring m_startAt;
     float m_u = 2.0f;   // pixels per design unit (2 on a 4K screen)
     int m_position = 0, m_glass = 1;
     bool m_sounds = true;

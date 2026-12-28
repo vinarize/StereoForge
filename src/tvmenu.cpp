@@ -358,6 +358,12 @@ void TvMenu::Show(HINSTANCE inst, HWND nearWnd, std::vector<TvPage> pages, std::
     m_pages = std::move(pages);
     m_onClose = std::move(onClose);
     if (m_pages.empty()) return;
+    if (!m_startAt.empty())
+    {
+        for (size_t i = 0; i < m_pages.size(); ++i)
+            if (m_pages[i].en == m_startAt) { m_page = (int)i; m_row = 0; break; }
+        m_startAt.clear();
+    }
     m_page = std::clamp(m_page, 0, (int)m_pages.size() - 1);
     m_row = std::clamp(m_row, 0, std::max(0, (int)m_pages[m_page].items.size() - 1));
     if (!m_hwnd) Create(inst);

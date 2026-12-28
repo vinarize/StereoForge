@@ -66,6 +66,7 @@ struct Config
     std::wstring flatRects;
     struct Rect { float x, y, w, h; };
     std::vector<Rect> FlatRectList() const;
+    static std::vector<Rect> ParseRects(const std::wstring& text);
     static std::wstring RectText(const std::vector<Rect>& rects);
 
     // After this many minutes with 3D off, the depth model is unloaded to free
@@ -144,10 +145,13 @@ struct Config
     int   trEngine = 2;          // the translator: 1 offline (Opus-MT), 2 Google Translate (free web translator, no key), 3 Microsoft Translator (own key)
     std::wstring trKeyMicrosoft; // the Microsoft Translator key, encrypted for this Windows user (tr_key_microsoft)
     std::wstring trMsRegion;     // its Azure resource's region (empty: a global resource)
+    std::wstring trRegion;           // tr_region: the one part of the picture to read (x,y,w,h, fractions), "" = all; per game
+    std::wstring trAvoid;            // tr_avoid: boxes captions keep off (the game's prompts, a crosshair), as flat_rects; per game
     int   trArea = 0;            // 0 the whole game picture, 1 its lower part (where dialogue boxes usually are)
     int   trReader = 0;          // what reads the screen: 0 the offline reader (PaddleOCR), 1 Windows' text recognition
     bool  trLearn = false;       // learning mode: furigana and romaji with each translation (Ctrl+Alt+J)
     int   trCaption = 0;         // where the English goes: 0 under each piece of Japanese, 1 a bar at the bottom, 2 at the top
+    bool  trOnlineTold = false;  // tr_online_told: the one-time note that read text goes to Google / Microsoft
     bool  trPixel = true;        // smooth pixel fonts a little before reading (retro games)
 
     // Karaoke (TV menu KARAOKE page). The mic itself always starts off.

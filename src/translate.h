@@ -68,6 +68,8 @@ public:
     void ReloadReader() { m_reloadOcr = true; }
     static bool KoreanInstalled();
     void SetRegion(bool on, float x0 = 0, float y0 = 0, float x1 = 1, float y1 = 1);
+    // The game being played (its program name), for its own names in models\translate\glossary.txt.
+    void SetGame(const std::wstring& exe) { std::lock_guard<std::mutex> l(m_mx); m_game = exe; }
     bool HasRegion() const { return m_region.on; }
 
 private:
@@ -123,6 +125,13 @@ private:
     bool m_quit = false;
     std::vector<std::wstring> m_reqBlocks;
     std::wstring m_reqPrefix;
+    std::wstring m_game;            // (under m_mx)
+    // models\translate\glossary.txt: your own names and terms (reloaded when the file changes).
+    struct GlossaryTerm { std::wstring from, to; };
+    std::vector<GlossaryTerm> m_glossary;
+    std::wstring m_glossaryGame;
+    FILETIME m_glossaryTime{};
+    void LoadGlossary(const std::wstring& game);
     bool m_hasReq = false, m_busy = false;
     std::vector<std::wstring> m_doneBlocks, m_doneOut;
     std::wstring m_donePrefix, m_lastError;

@@ -1193,6 +1193,14 @@ void LiveTranslate::UpdateCaption(const Config& cfg, HWND nearWnd, TvCaption& ca
         tb.x0 = t.box.x0; tb.y0 = t.box.y0; tb.x1 = t.box.x1; tb.y1 = t.box.y1; tb.lineH = t.box.lineH;
         textBoxes.push_back(tb);
     }
+    // The game's HUD boxes (flat_rects) and tr_avoid's boxes: captions keep off them too.
+    for (const std::wstring* list : { &cfg.flatRects, &cfg.trAvoid })
+        for (const Config::Rect& r : Config::ParseRects(*list))
+        {
+            TvLabel tb;
+            tb.x0 = r.x; tb.y0 = r.y; tb.x1 = r.x + r.w; tb.y1 = r.y + r.h; tb.lineH = 0.0f;
+            textBoxes.push_back(tb);
+        }
     // In reading order (top to bottom, then left to right), for the one-bar caption.
     std::vector<const Tracked*> order;
     for (const Tracked& t : m_tracked) order.push_back(&t);
@@ -1341,6 +1349,57 @@ void LiveTranslate::SaveToDiskCache(const std::wstring& ja, const std::wstring& 
     fclose(f);
 }
 
+// models\translate\glossary.txt, yours to edit: one name or term per line, the game's own text, a tab,
+// then the English to use ("ジーク<TAB>Siegfried"). Lines after a [program.exe] line are for that game
+// only; lines before any are for every game. # starts a comment. A piece of text that is exactly a term
+// is translated as it, without asking a translator; terms inside longer text are put in in English
+// before it's translated, so names come out the same every time.
+void LiveTranslate::LoadGlossary(const std::wstring& game)
+{
+    const std::wstring path = ModelsDir() + L"\\glossary.txt";
+    WIN32_FILE_ATTRIBUTE_DATA fa{};
+    const bool there = GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) != 0;
+    if (there && CompareFileTime(&fa.ftLastWriteTime, &m_glossaryTime) == 0 && game == m_glossaryGame) return;
+    m_glossaryTime = there ? fa.ftLastWriteTime : FILETIME{};
+    m_glossaryGame = game;
+    m_glossary.clear();
+    if (!there) return;
+    FILE* f = _wfopen(path.c_str(), L"rb");
+    if (!f) return;
+    std::string all;
+    char buf[16384];
+    size_t got;
+    while ((got = fread(buf, 1, sizeof(buf), f)) > 0) all.append(buf, got);
+    fclose(f);
+    if (all.size() >= 3 && (unsigned char)all[0] == 0xEF && (unsigned char)all[1] == 0xBB && (unsigned char)all[2] == 0xBF) all.erase(0, 3);
+    std::wstring lgame = game;
+    for (wchar_t& c : lgame) c = (wchar_t)towlower(c);
+    bool forThis = true;   // (before any [program.exe] line: every game)
+    size_t p = 0;
+    while (p < all.size())
+    {
+        size_t e = all.find('\n', p);
+        if (e == std::string::npos) e = all.size();
+        std::wstring line = FromUtf8(all.substr(p, e - p));
+        p = e + 1;
+        while (!line.empty() && (line.back() == L'\r' || line.back() == L' ')) line.pop_back();
+        if (line.empty() || line[0] == L'#') continue;
+        if (line[0] == L'[' && line.back() == L']')
+        {
+            std::wstring g = line.substr(1, line.size() - 2);
+            for (wchar_t& c : g) c = (wchar_t)towlower(c);
+            forThis = g == L"*" || g == lgame;
+            continue;
+        }
+        const size_t t = line.find(L'\t');
+        if (!forThis || t == std::wstring::npos || t == 0 || t + 1 >= line.size()) continue;
+        m_glossary.push_back({ line.substr(0, t), line.substr(t + 1) });
+    }
+    // Longest first, so a full name wins over a part of it.
+    std::stable_sort(m_glossary.begin(), m_glossary.end(), [](const GlossaryTerm& a, const GlossaryTerm& b) { return a.from.size() > b.from.size(); });
+    Log("Translation glossary: %zu terms for %s", m_glossary.size(), game.empty() ? "every game" : Narrow(game).c_str());
+}
+
 void LiveTranslate::SetRegion(bool on, float x0, float y0, float x1, float y1)
 {
     m_region = Region{ on, std::clamp(std::min(x0, x1), 0.0f, 1.0f), std::clamp(std::min(y0, y1), 0.0f, 1.0f),
@@ -1438,18 +1497,20 @@ void LiveTranslate::Worker()
     for (;;)
     {
         std::vector<std::wstring> blocks;
-        std::wstring prefix;
+        std::wstring prefix, game;
         {
             std::unique_lock<std::mutex> l(m_mx);
             m_cv.wait(l, [this] { return m_quit || m_hasReq; });
             if (m_quit) return;
             blocks = m_reqBlocks; prefix = m_reqPrefix;
+            game = m_game;
             m_hasReq = false;
             m_busy = true;
         }
         const size_t dash = prefix.find(L'-'), bar = prefix.find(L'|');
         const std::wstring sl = dash == std::wstring::npos ? L"ja" : prefix.substr(0, dash);
         const std::wstring tl = dash == std::wstring::npos || bar == std::wstring::npos ? L"en" : prefix.substr(dash + 1, bar - dash - 1);
+        LoadGlossary(game);
         // Four at a time, so a menu fills about four times as fast.
         bool failed = false;
         for (size_t start = 0; start < blocks.size() && !failed; start += 4)
@@ -1463,7 +1524,14 @@ void LiveTranslate::Worker()
             std::vector<std::thread> th;
             for (size_t k = 0; k < n; ++k)
                 th.emplace_back([&, k] {
-                    out[k] = TranslateAny(blocks[start + k], sl, tl, errs[k]);
+                    // Your glossary first: a whole term as it is, or its terms put in in English.
+                    std::wstring src = blocks[start + k];
+                    for (const GlossaryTerm& gt : m_glossary)
+                        if (src == gt.from) { out[k] = gt.to; return; }
+                    for (const GlossaryTerm& gt : m_glossary)
+                        for (size_t at = src.find(gt.from); at != std::wstring::npos; at = src.find(gt.from, at + gt.to.size()))
+                            src.replace(at, gt.from.size(), gt.to);
+                    out[k] = TranslateAny(src, sl, tl, errs[k]);
                 });
             for (auto& t : th) t.join();
             std::lock_guard<std::mutex> l(m_mx);

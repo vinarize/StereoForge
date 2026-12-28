@@ -1,8 +1,8 @@
-# Downloads the runtime files StereoForge.exe needs, into its own folder:
+# FOR BUILDING FROM SOURCE ONLY. The release zip already has all of this; release users never run it.
+# Downloads the runtime files a self-built StereoForge.exe needs, into its own folder:
 #   onnxruntime.dll  - ONNX Runtime 1.22.0 with DirectML (runs the depth model on AMD, Intel or NVIDIA)
 #   DirectML.dll     - the DirectML version that ONNX Runtime was built against
-#   models\depth_anything_v2_small.onnx - Depth Anything V2 Small (Apache 2.0), about 100 MB
-#   models\da3_mono_large_fp16.onnx     - Depth Anything 3 Mono Large (Apache 2.0), about 660 MB
+#   models\zipdepth_1024x576.onnx - ZipDepth HD (MIT), about 25 MB, from StereoForge's models-1 release
 # Safe to run again: it skips what is already there.
 
 $ErrorActionPreference = 'Stop'
@@ -66,23 +66,13 @@ if (-not (Test-Path (Join-Path $root 'onnxruntime.dll')) -or -not (Test-Path (Jo
     Write-Host "ONNX Runtime $ortVersion and DirectML $dmlVer are in place (signatures checked)."
 } else { Write-Host 'ONNX Runtime and DirectML already in place' }
 
-$model = Join-Path $root 'models\depth_anything_v2_small.onnx'
+$model = Join-Path $root 'models\zipdepth_1024x576.onnx'
 if (-not (Test-Path $model)) {
-    Write-Host 'Downloading the depth model, Depth Anything V2 Small (about 100 MB) ...'
-    Invoke-WebRequest 'https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx' -OutFile "$model.part"
-    Test-Download "$model.part" 99060839 'afb6a5c28f3b6bf1618c6e43f02073ef9dfdc70e937502d51603e57b0a1df10c'
+    Write-Host 'Downloading the depth model, ZipDepth HD (about 25 MB) ...'
+    Invoke-WebRequest 'https://github.com/vinarize/StereoForge/releases/download/models-1/zipdepth_1024x576.onnx' -OutFile "$model.part"
+    Test-Download "$model.part" 24788280 '73b25c0a8ddf3ebea53558fabb3c8b9cfef7e7a2c43aff09f085a321b4618a2d'
     Move-Item "$model.part" $model -Force
 } else { Write-Host 'Depth model already in place' }
-
-# Depth Anything 3 Mono Large (Apache 2.0), 16-bit, about 660 MB: the best-quality depth model
-$v3 = Join-Path $root 'models\da3_mono_large_fp16.onnx'
-if (-not (Test-Path $v3)) {
-    Write-Host 'Downloading Depth Anything 3 Mono Large (about 660 MB, this can take a while) ...'
-    Invoke-WebRequest 'https://huggingface.co/Jens-Duttke/Depth-Anything-3-MONO-ONNX/resolve/main/da-v3-mono-large_fp16_opset21_optimized.onnx' -OutFile "$v3.part"
-    Test-Download "$v3.part" 687732291 ''
-    Move-Item "$v3.part" $v3 -Force
-} else { Write-Host 'Depth Anything 3 already in place' }
-
 
 Write-Host ''
 Write-Host 'Downloads done.'
